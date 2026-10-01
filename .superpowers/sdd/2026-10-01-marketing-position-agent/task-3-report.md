@@ -6,7 +6,9 @@ Complete. The first marketing position projection is implemented with provisiona
 
 ## Commit
 
-`feat: add marketing position bootstrap`
+`feat: add marketing position bootstrap` (`800a28f4`)
+
+Follow-up transactional guard: `fix: guard marketing proposal persistence` (`5e9f017d`).
 
 ## Files
 
@@ -22,7 +24,7 @@ The existing uncommitted `marketing_loop` prototype files were preserved and are
 ## Red/green evidence
 
 - Red phase: the Task 3 imports were unavailable before implementation.
-- Green phase: `8 passed` in the focused bootstrap suite.
+- Green phase: `8 passed` in the focused bootstrap suite before the follow-up guard; `9 passed` after it.
 - Existing direction and acceptance coverage: `22 passed`.
 
 ## Validation commands/results
@@ -32,7 +34,7 @@ cd backend && PYTHONPATH=packages/harness uv run pytest tests/test_marketing_pos
 8 passed in 3.51s
 
 cd backend && PYTHONPATH=packages/harness uv run pytest tests/test_account_direction.py tests/test_account_direction_tool.py tests/test_marketing_position_cases.py -q
-22 passed in 3.90s
+22 passed in 3.90s (initial implementation); the final combined run below passed 31 tests.
 
 cd backend && PYTHONPATH=packages/harness uv run ruff format --check packages/harness/deerflow/marketing/position.py packages/harness/deerflow/marketing/bootstrap.py packages/harness/deerflow/tools/builtins/marketing_position_tool.py packages/harness/deerflow/tools/tools.py packages/harness/deerflow/tools/builtins/__init__.py tests/test_marketing_position_bootstrap.py
 6 files already formatted
@@ -42,6 +44,13 @@ All checks passed!
 
 git diff --check
 clean
+```
+
+Final combined focused run after the transactional guard:
+
+```text
+cd backend && PYTHONPATH=packages/harness uv run pytest tests/test_marketing_position_bootstrap.py tests/test_account_direction.py tests/test_account_direction_tool.py tests/test_marketing_position_cases.py -q
+31 passed in 3.52s
 ```
 
 ## Self-review
