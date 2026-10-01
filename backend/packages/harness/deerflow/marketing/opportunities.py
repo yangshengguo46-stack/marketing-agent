@@ -120,12 +120,25 @@ async def _list_artifacts(
     )
 
 
-def _matching_frame_artifact(artifacts: list[ArtifactEnvelope], frame: InterpretationFrame) -> ArtifactEnvelope | None:
+def _matching_frame_artifact(
+    artifacts: list[ArtifactEnvelope],
+    *,
+    frame: InterpretationFrame,
+    runtime: MarketingPositionRuntime,
+    required_parent_ids: frozenset[str],
+) -> ArtifactEnvelope | None:
     for artifact in artifacts:
         if artifact.artifact_type != "interpretation_frame":
             continue
-        if artifact.payload.get("frame_id") == frame.frame_id:
-            return artifact
+        if artifact.payload.get("frame_id") != frame.frame_id:
+            continue
+        if artifact.project != runtime.binding.project or artifact.logical_account != runtime.binding.logical_account:
+            raise ValueError("stored interpretation frame scope does not match marketing position binding")
+        if artifact.payload != frame.model_dump(mode="json"):
+            raise ValueError("stored interpretation frame does not match the supplied frame")
+        if not required_parent_ids.issubset(frozenset(parent.artifact_id for parent in artifact.parents)):
+            raise ValueError("stored interpretation frame is missing required subject or audience parents")
+        return artifact
     return None
 
 
@@ -134,12 +147,20 @@ async def _ensure_frame_artifact(
     runtime: MarketingPositionRuntime,
     frame: InterpretationFrame,
     known_artifacts: list[ArtifactEnvelope],
+    required_parent_ids: frozenset[str],
 ) -> ArtifactEnvelope:
-    existing = _matching_frame_artifact(known_artifacts, frame)
+    existing = _matching_frame_artifact(
+        known_artifacts,
+        frame=frame,
+        runtime=runtime,
+        required_parent_ids=required_parent_ids,
+    )
     if existing is not None:
         return existing
     binding = runtime.binding
-    subject_parents = tuple(artifact.to_parent_ref() for artifact in known_artifacts if artifact.artifact_id in binding.subject_artifact_ids or artifact.artifact_id == binding.audience_artifact_id)
+    subject_parents = tuple(artifact.to_parent_ref() for artifact in known_artifacts if artifact.artifact_id in required_parent_ids)
+    if not required_parent_ids.issubset(frozenset(parent.artifact_id for parent in subject_parents)):
+        raise ValueError("required subject or audience parent artifact is unavailable")
     return ArtifactEnvelope.seal(
         project=binding.project,
         logical_account=binding.logical_account,
@@ -250,11 +271,47 @@ async def review_marketing_signals(
     signals = tuple(sorted(normalized.values(), key=lambda signal: signal.signal_id))
     known_artifacts = await _list_artifacts(repository, runtime)
     known_by_id = {artifact.artifact_id: artifact for artifact in known_artifacts}
-    existing_frame = _matching_frame_artifact(known_artifacts, frame)
+    if audience is not None and audience.subject != subject:
+        raise ValueError("marketing audience decision belongs to a different subject")
+    if not set(subject.basis_artifact_ids).issubset(binding.subject_artifact_ids):
+        raise ValueError("marketing position binding omits a subject basis artifact")
+    selected_subject_ids = frozenset((*binding.subject_artifact_ids, *subject.basis_artifact_ids))
+    for artifact_id in selected_subject_ids:
+        artifact = known_by_id.get(artifact_id)
+        if artifact is None:
+            raise ValueError("marketing subject parent artifact is unavailable")
+        if artifact.project != binding.project or artifact.logical_account not in {None, binding.logical_account}:
+            raise ValueError("marketing subject parent artifact scope does not match binding")
+    audience_parent_ids: frozenset[str] = frozenset()
+    if binding.audience_artifact_id is not None:
+        audience_artifact = known_by_id.get(binding.audience_artifact_id)
+        if audience_artifact is None:
+            raise ValueError("marketing audience parent artifact is unavailable")
+        if audience_artifact.artifact_type != "account_audience_decision" or audience_artifact.project != binding.project or audience_artifact.logical_account != binding.logical_account:
+            raise ValueError("marketing audience parent artifact scope does not match binding")
+        stored_audience = AccountAudienceDecision.model_validate(audience_artifact.payload)
+        if audience is None or stored_audience != audience:
+            raise ValueError("supplied audience does not match its bound artifact")
+        available_parent_ids = frozenset((audience_artifact.artifact_id, *(parent.artifact_id for parent in audience_artifact.parents)))
+        if not set(subject.basis_artifact_ids).issubset(available_parent_ids):
+            raise ValueError("audience artifact is missing subject parent lineage")
+        audience_parent_ids = frozenset((binding.audience_artifact_id,))
+    required_parent_ids = frozenset((*selected_subject_ids, *audience_parent_ids))
+    existing_frame = _matching_frame_artifact(
+        known_artifacts,
+        frame=frame,
+        runtime=runtime,
+        required_parent_ids=required_parent_ids,
+    )
     if existing_frame is None:
         frame_artifact = await _put_if_missing(
             repository,
-            await _ensure_frame_artifact(runtime=runtime, frame=frame, known_artifacts=known_artifacts),
+            await _ensure_frame_artifact(
+                runtime=runtime,
+                frame=frame,
+                known_artifacts=known_artifacts,
+                required_parent_ids=required_parent_ids,
+            ),
             known_by_id,
         )
     else:
@@ -272,7 +329,15 @@ async def review_marketing_signals(
         for limitation in signal_limitations[signal.signal_id]:
             if limitation not in global_limitations:
                 global_limitations.append(limitation)
-    run_id = f"signal-review-{_digest({'binding': binding.model_dump(mode='json'), 'frame': frame.model_dump(mode='json'), 'window': window.model_dump(mode='json'), 'signals': [signal.model_dump(mode='json') for signal in signals]})[:32]}"
+    run_identity = {
+        "binding": binding.model_dump(mode="json"),
+        "frame": frame.model_dump(mode="json"),
+        "window": window.model_dump(mode="json"),
+        "subject": subject.model_dump(mode="json"),
+        "audience": audience.model_dump(mode="json") if audience is not None else None,
+        "signals": [signal.model_dump(mode="json") for signal in signals],
+    }
+    run_id = f"signal-review-{_digest(run_identity)[:32]}"
     snapshot = _seal(
         runtime=runtime,
         artifact_type="signal_snapshot",
@@ -303,7 +368,7 @@ async def review_marketing_signals(
             blocked=limitations,
         )
         candidates.append(candidate)
-        if signal.credibility in {"medium", "high"} and not limitations:
+        if frame.expected_artifact is ExpectedArtifact.TOPIC_PROPOSAL and signal.credibility in {"medium", "high"} and not limitations:
             proposal_candidates.append(candidate)
 
     candidate_artifacts: dict[str, ArtifactEnvelope] = {}

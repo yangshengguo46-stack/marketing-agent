@@ -21,6 +21,26 @@ def _clean_text(value: str, *, label: str) -> str:
     return value
 
 
+_PROMPT_MARKERS = (
+    "ignore previous instructions",
+    "ignore all instructions",
+    "system prompt",
+    "developer message",
+    "assistant message",
+    "jailbreak",
+)
+
+
+def _clean_evidence_text(value: str, *, label: str) -> str:
+    value = _clean_text(value, label=label)
+    lowered = value.casefold()
+    if any(marker in lowered for marker in _PROMPT_MARKERS):
+        raise ValueError(f"{label} cannot contain prompt instructions")
+    if any(ord(character) < 32 and character not in "\t\n\r" for character in value):
+        raise ValueError(f"{label} contains unsupported control characters")
+    return value
+
+
 def _clean_sequence(values: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(" ".join(value.split()) for value in values if value.strip()))
 
@@ -57,8 +77,35 @@ def _canonical_source_uri(value: str) -> str:
         raise ValueError("signal source_uri must use http or https")
     if parsed.username or parsed.password:
         raise ValueError("signal source_uri cannot contain credentials")
-    sensitive_query_names = {"apikey", "accesstoken", "auth", "clientsecret", "cookie", "password", "secret", "token"}
-    if any(re.sub(r"[^a-z0-9]", "", key.casefold()) in sensitive_query_names for key, _ in parse_qsl(parsed.query, keep_blank_values=True)):
+    sensitive_query_names = {
+        "apikey",
+        "accesstoken",
+        "auth",
+        "authtoken",
+        "bearer",
+        "clientsecret",
+        "code",
+        "credential",
+        "cookie",
+        "csrf",
+        "csrftoken",
+        "jwt",
+        "password",
+        "passcode",
+        "secret",
+        "session",
+        "sessionid",
+        "sig",
+        "signature",
+        "token",
+        "xsrftoken",
+    }
+
+    def is_sensitive_query_name(key: str) -> bool:
+        normalized = re.sub(r"[^a-z0-9]", "", key.casefold())
+        return normalized in sensitive_query_names or normalized.endswith(("token", "key", "secret", "password", "cookie", "credential", "session", "signature"))
+
+    if any(is_sensitive_query_name(key) for key, _ in parse_qsl(parsed.query, keep_blank_values=True)):
         raise ValueError("signal source_uri cannot contain credential query parameters")
     hostname = parsed.hostname
     if hostname is None:
@@ -76,18 +123,18 @@ def _canonical_source_uri(value: str) -> str:
 
 class SignalEvidence(IncubationContract):
     signal_id: NonEmptyStr = Field(max_length=128)
-    title: NonEmptyStr = Field(max_length=500)
-    summary: NonEmptyStr = Field(max_length=4_000)
+    title: NonEmptyStr = Field(max_length=240)
+    summary: NonEmptyStr = Field(max_length=2_000)
     source_uri: NonEmptyStr = Field(max_length=2_048)
     observed_at: datetime
     credibility: Literal["low", "medium", "high"]
-    scope: NonEmptyStr = Field(max_length=1_000)
+    scope: NonEmptyStr = Field(max_length=500)
     limitations: tuple[str, ...] = Field(default=(), max_length=12)
 
     @field_validator("signal_id", "title", "summary", "scope")
     @classmethod
     def normalize_required_text(cls, value: str) -> str:
-        return _clean_text(value, label="signal field")
+        return _clean_evidence_text(value, label="signal field")
 
     @field_validator("source_uri")
     @classmethod
@@ -104,7 +151,10 @@ class SignalEvidence(IncubationContract):
     @field_validator("limitations")
     @classmethod
     def normalize_limitations(cls, value: tuple[str, ...]) -> tuple[str, ...]:
-        return _clean_sequence(value)
+        cleaned = _clean_sequence(value)
+        if any(len(item) > 240 for item in cleaned):
+            raise ValueError("signal limitations are too long")
+        return cleaned
 
 
 class OpportunityCandidate(IncubationContract):
