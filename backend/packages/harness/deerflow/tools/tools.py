@@ -8,6 +8,7 @@ from deerflow.reflection import resolve_variable
 from deerflow.sandbox.security import is_host_bash_allowed
 from deerflow.tools.builtins import (
     ask_clarification_tool,
+    bootstrap_marketing_position_tool,
     confirm_account_direction_tool,
     confirm_account_launch_plan_tool,
     confirm_account_strategy_tool,
@@ -47,6 +48,7 @@ BUILTIN_TOOLS = [
     douyin_benchmark_candidate_tool,
     review_skill_package,
     manage_user_profile_tool,
+    bootstrap_marketing_position_tool,
 ]
 
 SUBAGENT_TOOLS = [
