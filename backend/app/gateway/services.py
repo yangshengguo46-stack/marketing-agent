@@ -31,6 +31,7 @@ from app.gateway.internal_auth import (
 )
 from app.gateway.run_models import RunCreateRequest
 from app.gateway.utils import sanitize_log_param
+from deerflow.agent_work.position import PositionRef
 from deerflow.agents.middlewares.dynamic_context_middleware import _DYNAMIC_CONTEXT_REMINDER_KEY, _REMINDER_DATE_KEY
 from deerflow.agents.middlewares.view_image_middleware import _IMAGE_CONTEXT_MESSAGE_MARKER_KEY
 from deerflow.config.app_config import get_app_config
@@ -355,6 +356,14 @@ _SERVER_OWNED_AUTHZ_CONTEXT_KEYS: frozenset[str] = frozenset(
 #                              instead of dead-ending the run.
 _CONTEXT_RUNTIME_ONLY_KEYS: frozenset[str] = frozenset({"github_token", "disable_clarification"})
 
+# Marketing loop position identity is resolved from the authenticated thread
+# binding below.  These keys are deliberately absent from
+# ``_CONTEXT_CONFIGURABLE_KEYS``: a model/client cannot select a position by
+# placing one in request context; the start-run boundary injects the server
+# value after project/account ownership has been checked.
+MARKETING_POSITION_ID_KEY = "marketing_position_id"
+MARKETING_POSITION_REF_KEY = "marketing_position_ref"
+
 
 def strip_internal_context_keys(config: dict[str, Any]) -> None:
     """Drop internal-only keys a non-internal caller smuggled into the run config.
@@ -532,6 +541,35 @@ def inject_bound_incubation_logical_account_context(
             values[INCUBATION_LOGICAL_ACCOUNT_ID_KEY] = logical_account_id
 
 
+def inject_bound_marketing_position_context(
+    config: dict[str, Any],
+    position_ref: PositionRef | None,
+) -> None:
+    """Replace caller-supplied marketing position identity with the binding.
+
+    Marketing position identity is a server-owned runtime value.  Clear every
+    request/config section before writing the validated reference so a model
+    cannot use ``body.context`` or ``body.config`` to run another position.
+    """
+    config.pop(MARKETING_POSITION_ID_KEY, None)
+    config.pop(MARKETING_POSITION_REF_KEY, None)
+    metadata = config.get("metadata")
+    if isinstance(metadata, dict):
+        metadata.pop(MARKETING_POSITION_ID_KEY, None)
+        metadata.pop(MARKETING_POSITION_REF_KEY, None)
+    for section in ("configurable", "context"):
+        values = config.setdefault(section, {})
+        if not isinstance(values, dict):
+            raise TypeError(f"run {section} must be a mapping")
+        values.pop(MARKETING_POSITION_ID_KEY, None)
+        values.pop(MARKETING_POSITION_REF_KEY, None)
+        if position_ref is not None:
+            payload = position_ref.model_dump(mode="json", exclude_none=True)
+            values[MARKETING_POSITION_REF_KEY] = payload
+            if position_ref.position_id is not None:
+                values[MARKETING_POSITION_ID_KEY] = position_ref.position_id
+
+
 async def resolve_bound_incubation_project_id(
     request: Request,
     *,
@@ -635,6 +673,59 @@ async def resolve_bound_incubation_logical_account_id(
             detail="Thread logical account binding is stale or mismatched",
         )
     return logical_account_id
+
+
+async def resolve_bound_marketing_position_ref(
+    request: Request,
+    *,
+    thread_store: Any,
+    thread_id: str,
+    owner_user_id: str | None,
+    project_id: str | None,
+    logical_account_id: str | None,
+) -> PositionRef | None:
+    """Resolve the authenticated marketing position for a bound thread.
+
+    The position is persisted only as server-controlled thread metadata.  A
+    missing value receives the same deterministic default used by the native
+    marketing-position tool, so the first run can establish the position while
+    subsequent runs retain it.  Any malformed or mismatched metadata fails
+    closed rather than falling back to a client value.
+    """
+    if owner_user_id is None or project_id is None or logical_account_id is None:
+        return None
+    thread = await thread_store.get(thread_id, user_id=owner_user_id)
+    metadata = thread.get("metadata") if thread is not None else None
+    raw_ref = metadata.get(MARKETING_POSITION_REF_KEY) if isinstance(metadata, dict) else None
+    raw_id = metadata.get(MARKETING_POSITION_ID_KEY) if isinstance(metadata, dict) else None
+    if raw_ref is None and raw_id is None:
+        position_ref = PositionRef(position_id="marketing-position")
+    else:
+        try:
+            if raw_ref is not None:
+                if not isinstance(raw_ref, Mapping):
+                    raise ValueError("marketing position reference must be an object")
+                position_ref = PositionRef.model_validate(raw_ref)
+            else:
+                position_ref = PositionRef(position_id=raw_id)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail="Thread marketing position binding is invalid") from exc
+        if raw_id is not None and position_ref.position_id != raw_id:
+            raise HTTPException(status_code=409, detail="Thread marketing position binding is mismatched")
+    if position_ref.position_id is None:
+        raise HTTPException(status_code=409, detail="Thread marketing position binding is empty")
+    # Materialize the validated server binding for future runs.  This write is
+    # scoped by the authenticated owner and never accepts request metadata.
+    await thread_store.update_metadata(
+        thread_id,
+        {
+            MARKETING_POSITION_ID_KEY: position_ref.position_id,
+            MARKETING_POSITION_REF_KEY: position_ref.model_dump(mode="json", exclude_none=True),
+        },
+        touch=False,
+        user_id=owner_user_id,
+    )
+    return position_ref
 
 
 def resolve_agent_factory(assistant_id: str | None):
@@ -1320,11 +1411,20 @@ async def start_run(
             owner_user_id=project_owner_user_id,
             project_id=bound_project_id,
         )
+        bound_marketing_position_ref = await resolve_bound_marketing_position_ref(
+            request,
+            thread_store=run_ctx.thread_store,
+            thread_id=thread_id,
+            owner_user_id=project_owner_user_id,
+            project_id=bound_project_id,
+            logical_account_id=bound_logical_account_id,
+        )
         inject_bound_incubation_project_context(config, bound_project_id)
         inject_bound_incubation_logical_account_context(
             config,
             bound_logical_account_id,
         )
+        inject_bound_marketing_position_context(config, bound_marketing_position_ref)
 
         async def run_after_metadata(record: RunRecord) -> None:
             metadata_task = asyncio.create_task(

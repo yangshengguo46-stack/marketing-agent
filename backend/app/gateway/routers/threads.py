@@ -107,6 +107,8 @@ _SERVER_RESERVED_METADATA_KEYS: frozenset[str] = frozenset(
         "user_id",
         INCUBATION_PROJECT_ID_KEY,
         INCUBATION_LOGICAL_ACCOUNT_ID_KEY,
+        "marketing_position_id",
+        "marketing_position_ref",
     }
 )
 _SIDECAR_METADATA_KEY = "deerflow_sidecar"
@@ -853,6 +855,12 @@ async def branch_thread(thread_id: ThreadId, body: ThreadBranchRequest, request:
         source_logical_account_id = source_metadata.get(INCUBATION_LOGICAL_ACCOUNT_ID_KEY)
         if isinstance(source_logical_account_id, str) and source_logical_account_id:
             branch_metadata[INCUBATION_LOGICAL_ACCOUNT_ID_KEY] = source_logical_account_id
+        source_marketing_position_id = source_metadata.get("marketing_position_id")
+        source_marketing_position_ref = source_metadata.get("marketing_position_ref")
+        if isinstance(source_marketing_position_id, str) and source_marketing_position_id:
+            branch_metadata["marketing_position_id"] = source_marketing_position_id
+        if isinstance(source_marketing_position_ref, dict):
+            branch_metadata["marketing_position_ref"] = source_marketing_position_ref
 
     display_name = body.title or _default_branch_display_name(
         source_record.get("display_name"),

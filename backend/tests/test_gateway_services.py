@@ -1676,6 +1676,88 @@ async def test_start_run_rehydrates_logical_account_and_strips_every_forged_inpu
 
 
 @pytest.mark.asyncio
+async def test_start_run_injects_server_marketing_position_and_rejects_forgery(
+    _stub_app_config,
+):
+    """Marketing loop receives the authenticated thread position in runtime context."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from app.gateway.auth_disabled import AUTH_SOURCE_SESSION
+    from app.gateway.services import start_run
+    from deerflow.incubation.contracts import LogicalAccountRef, ProjectRef
+
+    request, _run_store, thread_store = _make_start_run_persistence_context()
+    request.state.user = SimpleNamespace(
+        id="user-1",
+        system_role="user",
+        oauth_provider=None,
+        oauth_id=None,
+    )
+    request.state.auth_source = AUTH_SOURCE_SESSION
+    await thread_store.create(
+        "thread-marketing-position",
+        user_id="user-1",
+        metadata={
+            "incubation_project_id": "bound-project",
+            "incubation_logical_account_id": "bound-account",
+            "marketing_position_id": "server-position",
+            "marketing_position_ref": {"position_id": "server-position"},
+        },
+    )
+    ledger = SimpleNamespace(
+        get_project=AsyncMock(return_value=object()),
+        get_logical_account=AsyncMock(return_value=object()),
+    )
+    request.app.state.incubation_ledger_repo = ledger
+    captured = {}
+
+    async def fake_run_agent(*_args, **kwargs):
+        captured["config"] = kwargs["config"]
+
+    with (
+        patch("app.gateway.services.resolve_agent_factory", return_value=object()),
+        patch("app.gateway.services._ensure_thread_metadata", new=AsyncMock()),
+        patch("app.gateway.services.run_agent", side_effect=fake_run_agent),
+    ):
+        record = await start_run(
+            _run_create_request(
+                config={
+                    "context": {
+                        "marketing_position_id": "forged-config-position",
+                        "marketing_position_ref": {"position_id": "forged-config-position"},
+                    },
+                    "marketing_position_id": "forged-root-position",
+                },
+                context={
+                    "marketing_position_id": "forged-body-position",
+                    "marketing_position_ref": {"position_id": "forged-body-position"},
+                },
+                metadata={"marketing_position_id": "forged-metadata-position"},
+            ),
+            "thread-marketing-position",
+            request,
+        )
+        assert record.task is not None
+        await record.task
+
+    config = captured["config"]
+    assert config["context"]["marketing_position_id"] == "server-position"
+    assert config["configurable"]["marketing_position_id"] == "server-position"
+    assert config["context"]["marketing_position_ref"] == {"position_id": "server-position"}
+    assert config["configurable"]["marketing_position_ref"] == {"position_id": "server-position"}
+    assert "marketing_position_id" not in config["metadata"]
+    ledger.get_project.assert_awaited_once_with(ProjectRef(owner_user_id="user-1", project_id="bound-project"))
+    ledger.get_logical_account.assert_awaited_once_with(
+        LogicalAccountRef(
+            owner_user_id="user-1",
+            project_id="bound-project",
+            logical_account_id="bound-account",
+        )
+    )
+
+
+@pytest.mark.asyncio
 async def test_start_run_binds_an_existing_implicit_thread_project(
     _stub_app_config,
 ):

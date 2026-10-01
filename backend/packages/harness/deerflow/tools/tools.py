@@ -19,6 +19,7 @@ from deerflow.tools.builtins import (
     inspect_agent_product_profile_tool,
     list_uploaded_files,
     manage_user_profile_tool,
+    marketing_loop_tool,
     plan_account_launch_tool,
     present_file_tool,
     propose_account_direction_tool,
@@ -48,6 +49,7 @@ BUILTIN_TOOLS = [
     douyin_benchmark_candidate_tool,
     review_skill_package,
     manage_user_profile_tool,
+    marketing_loop_tool,
     bootstrap_marketing_position_tool,
 ]
 
