@@ -7,6 +7,7 @@ Implemented and committed. The MarketingLoop now requires a validated `Marketing
 ## Commits
 
 - `2b8abae6` — `feat: bind marketing loop to position lineage`
+- `f5ee9cab` — `fix: sanitize marketing position gateway metadata`
 
 ## Files
 
@@ -61,7 +62,7 @@ patches and copied to branches with the project/account binding.
 
 - `PYTHONPATH=packages/harness uv run pytest tests/test_gateway_services.py -q -k 'marketing_position or rehydrates_logical_account'` — 2 passed.
 - `PYTHONPATH=packages/harness uv run pytest tests/test_gateway_services.py -q` — 138 passed.
-- `PYTHONPATH=packages/harness uv run pytest tests/test_marketing_loop.py tests/test_marketing_loop_lineage.py tests/test_incubation_content_run.py tests/test_content_intelligence_contracts.py tests/test_content_intelligence_delivery.py tests/test_marketing_position_bootstrap.py tests/test_marketing_signal_review.py tests/test_gateway_services.py -q` — 234 passed.
+- `PYTHONPATH=packages/harness uv run pytest tests/test_marketing_loop.py tests/test_marketing_loop_lineage.py tests/test_incubation_content_run.py tests/test_content_intelligence_contracts.py tests/test_content_intelligence_delivery.py tests/test_marketing_position_bootstrap.py tests/test_marketing_signal_review.py tests/test_gateway_services.py -q` — 235 passed.
 - `uv run ruff format --check app/gateway/services.py app/gateway/routers/threads.py tests/test_gateway_services.py packages/harness/deerflow/marketing/loop.py packages/harness/deerflow/tools/builtins/marketing_loop_tool.py tests/test_marketing_loop.py tests/test_marketing_loop_lineage.py` — clean.
 - `uv run ruff check app/gateway/services.py app/gateway/routers/threads.py tests/test_gateway_services.py packages/harness/deerflow/marketing/loop.py packages/harness/deerflow/tools/builtins/marketing_loop_tool.py tests/test_marketing_loop.py tests/test_marketing_loop_lineage.py` — clean.
 - `git diff --check` — clean.
@@ -76,6 +77,25 @@ patches and copied to branches with the project/account binding.
   server-controlled `marketing_position_ref` before invoking the loop.
 - The pre-existing two mocked content-intelligence fetch fallback failures
   remain unchanged and are documented above.
+
+## Final Gateway admission fix
+
+First-run thread admission now sanitizes `RunRecord.metadata` before
+`_ensure_thread_metadata` can create a thread. Client-supplied
+`marketing_position_id` and `marketing_position_ref` values are removed, then
+only the server-resolved binding is merged. Project/account binding changes
+clear stale position metadata, and branch creation copies position metadata
+whenever it is present in the source thread.
+
+### Final fix verification
+
+- `PYTHONPATH=packages/harness uv run pytest tests/test_gateway_services.py -q -k 'position'` — 2 passed.
+- `PYTHONPATH=tests:packages/harness uv run pytest tests/test_incubation_projects_router.py tests/test_threads_router.py -q` — 91 passed, 1 warning.
+- `PYTHONPATH=tests:packages/harness uv run pytest tests/test_threads_router.py -q -k 'branch_thread_uses_materialized_history'` — 1 passed, 1 warning.
+- `PYTHONPATH=packages/harness uv run pytest tests/test_marketing_loop.py tests/test_marketing_loop_lineage.py tests/test_incubation_content_run.py tests/test_content_intelligence_contracts.py tests/test_content_intelligence_delivery.py tests/test_marketing_position_bootstrap.py tests/test_marketing_signal_review.py tests/test_gateway_services.py -q` — 235 passed.
+- `uv run ruff format --check app/gateway/services.py app/gateway/routers/threads.py app/gateway/routers/incubation_projects.py tests/test_gateway_services.py packages/harness/deerflow/marketing/loop.py packages/harness/deerflow/tools/builtins/marketing_loop_tool.py tests/test_marketing_loop.py tests/test_marketing_loop_lineage.py` — clean.
+- `uv run ruff check app/gateway/services.py app/gateway/routers/threads.py app/gateway/routers/incubation_projects.py tests/test_gateway_services.py packages/harness/deerflow/marketing/loop.py packages/harness/deerflow/tools/builtins/marketing_loop_tool.py tests/test_marketing_loop.py tests/test_marketing_loop_lineage.py` — clean.
+- `git diff --check` — clean.
 
 ## Self-review
 
