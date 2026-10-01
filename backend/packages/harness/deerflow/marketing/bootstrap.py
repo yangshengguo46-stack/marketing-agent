@@ -57,7 +57,7 @@ def _validate_subject_artifacts(
             raise ValueError("marketing subject artifact account does not match binding")
     if subject.subject_kind == "agent_self":
         profile_ids = [artifact_id for artifact_id in subject.basis_artifact_ids if by_id[artifact_id].artifact_type == "host_product_profile"]
-        if len(profile_ids) != 1 or len(subject.basis_artifact_ids) != 1:
+        if len(profile_ids) != 1 or len(subject.basis_artifact_ids) != 1 or tuple(selected_ids) != tuple(profile_ids):
             raise ValueError("agent self subject requires one host product profile parent")
         profile_artifact = by_id[profile_ids[0]]
         HostProductProfile.model_validate(profile_artifact.payload)
