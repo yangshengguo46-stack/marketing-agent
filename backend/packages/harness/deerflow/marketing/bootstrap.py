@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from deerflow.agent_work.authority import RoleAuthority
@@ -11,17 +10,9 @@ from deerflow.incubation.account_audience import (
     AccountAudienceRouteDraft,
     MarketingSubjectSnapshot,
 )
-from deerflow.incubation.account_direction import AccountDirectionRepository
 from deerflow.incubation.contracts import ArtifactEnvelope
 from deerflow.incubation.host_product_profile import HostProductProfile, build_agent_self_subject
-from deerflow.marketing.position import MarketingBootstrapBrief, MarketingPositionBinding
-
-
-@dataclass(frozen=True, slots=True)
-class MarketingPositionRuntime:
-    binding: MarketingPositionBinding
-    authority: RoleAuthority
-    repository: AccountDirectionRepository
+from deerflow.marketing.position import MarketingBootstrapBrief, MarketingPositionBinding, MarketingPositionRuntime
 
 
 def _subject_artifact_map(subject_artifacts: tuple[ArtifactEnvelope, ...]) -> dict[str, ArtifactEnvelope]:

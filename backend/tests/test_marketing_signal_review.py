@@ -1,0 +1,231 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+import pytest
+
+from deerflow.agent_work.authority import RoleAuthority
+from deerflow.agent_work.meaning import ExpectedArtifact, RunMode, SpeechAct, build_interpretation_frame
+from deerflow.agent_work.position import PositionRef
+from deerflow.incubation.account_audience import AccountAudienceDecision, AccountAudienceRouteDraft, MarketingSubjectSnapshot
+from deerflow.incubation.contracts import ArtifactEnvelope, LogicalAccountRef, ProjectRef
+from deerflow.marketing.opportunities import (
+    SignalWindow,
+    TopicProposal,
+    review_marketing_signals,
+)
+from deerflow.marketing.position import MarketingPositionBinding, MarketingPositionRuntime
+
+PROJECT = ProjectRef(owner_user_id="user-1", project_id="project-1")
+ACCOUNT = LogicalAccountRef(owner_user_id="user-1", project_id="project-1", logical_account_id="account-1")
+AUTHORITY = RoleAuthority(mission="review marketing signals", writable_artifact_types=("topic_proposal",))
+
+
+class MemoryRepository:
+    def __init__(self) -> None:
+        self.artifacts: dict[str, ArtifactEnvelope] = {}
+        self.put_calls = 0
+
+    async def put_artifact(self, artifact: ArtifactEnvelope) -> ArtifactEnvelope:
+        self.put_calls += 1
+        self.artifacts.setdefault(artifact.artifact_id, artifact)
+        return self.artifacts[artifact.artifact_id]
+
+    async def list_artifacts(self, project, *, logical_account=None, artifact_type=None):
+        return [
+            artifact for artifact in self.artifacts.values() if artifact.project == project and (logical_account is None or artifact.logical_account == logical_account) and (artifact_type is None or artifact.artifact_type == artifact_type)
+        ]
+
+
+class Provider:
+    def __init__(self, signals):
+        self.signals = signals
+
+    async def read(self, *, window, scope):
+        return self.signals
+
+
+def _subject() -> MarketingSubjectSnapshot:
+    return MarketingSubjectSnapshot(
+        subject_kind="user_business",
+        subject_expression="TikTok 直播机构",
+        source_user_request="我做 TikTok 直播机构，服务新主播。",
+        business_facts=("TikTok 直播机构", "服务新主播"),
+    )
+
+
+def _audience() -> AccountAudienceDecision:
+    route = AccountAudienceRouteDraft(
+        option_id="route_1",
+        name="新主播",
+        business_role="服务新主播",
+        market_relationship="培训与陪跑",
+        account_objective="帮助新主播提升直播表现",
+        payer_or_contracting_party="机构",
+        decision_makers="机构负责人",
+        users_or_beneficiaries="新主播",
+        target_people="新主播",
+        target_need="直播开场与留存",
+        desired_action="关注账号",
+        market_scope="TikTok 直播",
+        content_audience="TikTok 新主播",
+        recurring_interest="直播开场技巧",
+        rationale="与业务主体一致",
+        confidence="high",
+    )
+    return AccountAudienceDecision(
+        revision_number=2,
+        decision_status="resolved",
+        subject=_subject(),
+        route_options=(route,),
+        recommended_option_id="route_1",
+        selected_option_id="route_1",
+        choice_reason="明确受众",
+    )
+
+
+def _frame() -> object:
+    return build_interpretation_frame(
+        source_message_ref="message-1",
+        speech_act=SpeechAct.SIGNAL_REVIEW,
+        run_mode=RunMode.INTERACTIVE,
+        position_ref=PositionRef(position_id="marketing-position"),
+        desired_outcome="review recent signals",
+        expected_artifact=ExpectedArtifact.TOPIC_PROPOSAL,
+        authorization=AUTHORITY,
+    )
+
+
+def _runtime(repository: MemoryRepository) -> MarketingPositionRuntime:
+    binding = MarketingPositionBinding(project=PROJECT, logical_account=ACCOUNT, position_ref=PositionRef(position_id="marketing-position"))
+    return MarketingPositionRuntime(binding=binding, authority=AUTHORITY, repository=repository)
+
+
+def _window() -> SignalWindow:
+    return SignalWindow(start=datetime(2026, 9, 25, tzinfo=UTC), end=datetime(2026, 10, 2, tzinfo=UTC), timezone="Asia/Shanghai")
+
+
+def _signal(**overrides):
+    values = {
+        "signal_id": "signal-1",
+        "title": "TikTok 直播开场技巧受到新主播关注",
+        "summary": "新主播正在寻找直播开场和留存方法。",
+        "source_uri": "https://example.com/signals/1",
+        "observed_at": datetime(2026, 10, 1, tzinfo=UTC),
+        "credibility": "high",
+        "scope": "TikTok 直播，新主播",
+    }
+    values.update(overrides)
+    return values
+
+
+@pytest.mark.asyncio
+async def test_relevant_signal_seals_snapshot_opportunity_and_topic() -> None:
+    repository = MemoryRepository()
+    result = await review_marketing_signals(
+        runtime=_runtime(repository),
+        frame=_frame(),
+        window=_window(),
+        provider=Provider([_signal()]),
+        subject=_subject(),
+        audience=_audience(),
+        repository=repository,
+    )
+    assert len(result.topic_proposals) == 1
+    assert result.topic_proposals[0].relevance_reason
+    assert result.topic_proposals[0].evidence_artifact_ids
+    assert {artifact.artifact_type for artifact in repository.artifacts.values()} == {
+        "interpretation_frame",
+        "signal_snapshot",
+        "content_opportunity",
+        "topic_proposal",
+    }
+    for artifact in repository.artifacts.values():
+        if artifact.artifact_type != "interpretation_frame":
+            assert result.frame_artifact_id in {parent.artifact_id for parent in artifact.parents}
+            assert artifact.logical_account == ACCOUNT
+
+
+@pytest.mark.asyncio
+async def test_trending_alone_is_irrelevant_and_low_credibility_stays_visible() -> None:
+    repository = MemoryRepository()
+    result = await review_marketing_signals(
+        runtime=_runtime(repository),
+        frame=_frame(),
+        window=_window(),
+        provider=Provider(
+            [
+                _signal(signal_id="hot", title="Trending now", summary="Trending", scope="global"),
+                _signal(signal_id="low", credibility="low", limitations=("limited sample",)),
+            ]
+        ),
+        subject=_subject(),
+        audience=_audience(),
+        repository=repository,
+    )
+    assert result.topic_proposals == ()
+    assert any("credibility" in limitation or "limited" in limitation for limitation in result.limitations)
+    assert all("hot" not in candidate.signal_ids for candidate in result.candidates)
+
+
+@pytest.mark.asyncio
+async def test_stale_and_zero_signals_produce_no_topic() -> None:
+    repository = MemoryRepository()
+    result = await review_marketing_signals(
+        runtime=_runtime(repository),
+        frame=_frame(),
+        window=_window(),
+        provider=Provider([_signal(observed_at=datetime(2026, 1, 1, tzinfo=UTC))]),
+        subject=_subject(),
+        audience=_audience(),
+        repository=repository,
+    )
+    assert result.signals[0].signal_id == "signal-1"
+    assert result.topic_proposals == ()
+    assert any("window" in limitation for limitation in result.limitations)
+
+    empty = await review_marketing_signals(
+        runtime=_runtime(MemoryRepository()),
+        frame=_frame(),
+        window=_window(),
+        provider=Provider([]),
+        subject=_subject(),
+        audience=_audience(),
+        repository=MemoryRepository(),
+    )
+    assert empty.signals == ()
+    assert "no_signals" in empty.limitations
+
+
+@pytest.mark.asyncio
+async def test_duplicate_run_is_idempotent() -> None:
+    repository = MemoryRepository()
+    kwargs = dict(
+        runtime=_runtime(repository),
+        frame=_frame(),
+        window=_window(),
+        provider=Provider([_signal()]),
+        subject=_subject(),
+        audience=_audience(),
+        repository=repository,
+    )
+    first = await review_marketing_signals(**kwargs)
+    calls = repository.put_calls
+    second = await review_marketing_signals(**kwargs)
+    assert second == first
+    assert repository.put_calls == calls  # replay reuses deterministic envelopes
+    assert len(repository.artifacts) == 4
+
+
+def test_topic_proposal_requires_relevance_and_evidence() -> None:
+    with pytest.raises(ValueError):
+        TopicProposal(
+            candidate_id="candidate-1",
+            signal_ids=("signal-1",),
+            title="Topic",
+            angle="Angle",
+            relevance_reason="",
+            content_audience="Audience",
+            evidence_artifact_ids=(),
+            suggested_next_action="save_topic",
+        )

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
 
+from deerflow.agent_work.authority import RoleAuthority
 from deerflow.agent_work.position import PositionRef
 from deerflow.incubation.account_audience import AccountAudienceRouteDraft
+from deerflow.incubation.account_direction import AccountDirectionRepository
 from deerflow.incubation.contracts import IncubationContract, LogicalAccountRef, ProjectRef
 
 
@@ -48,6 +51,15 @@ class MarketingPositionBinding(IncubationContract):
         if self.logical_account.project_id != self.project.project_id:
             raise ValueError("logical account project must match marketing position project")
         return self
+
+
+@dataclass(frozen=True, slots=True)
+class MarketingPositionRuntime:
+    """The authority and repository bound to one marketing position run."""
+
+    binding: MarketingPositionBinding
+    authority: RoleAuthority
+    repository: AccountDirectionRepository
 
 
 class MarketingBootstrapBrief(IncubationContract):
@@ -98,4 +110,4 @@ class MarketingBootstrapBrief(IncubationContract):
         return self
 
 
-__all__ = ["MarketingBootstrapBrief", "MarketingPositionBinding"]
+__all__ = ["MarketingBootstrapBrief", "MarketingPositionBinding", "MarketingPositionRuntime"]
