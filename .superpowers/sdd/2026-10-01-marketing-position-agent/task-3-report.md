@@ -10,6 +10,8 @@ Complete. The first marketing position projection is implemented with provisiona
 
 Follow-up transactional guard: `fix: guard marketing proposal persistence` (`5e9f017d`).
 
+Follow-up lineage tightening: `fix: bind bootstrap subject references exactly` (`a151415d`).
+
 ## Files
 
 - `backend/packages/harness/deerflow/marketing/position.py`
