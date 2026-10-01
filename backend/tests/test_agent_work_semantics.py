@@ -161,6 +161,45 @@ def test_proactive_side_effect_aliases_are_rejected(action):
         )
 
 
+def test_scheduled_frames_require_signal_review():
+    with pytest.raises(ValidationError, match="scheduled"):
+        build_interpretation_frame(
+            source_message_ref="msg",
+            speech_act=SpeechAct.RESEARCH,
+            run_mode=RunMode.SCHEDULED,
+            position_ref=PositionRef(organization_id="org"),
+            desired_outcome="research",
+            expected_artifact=ExpectedArtifact.ANSWER,
+            authorization=authority(writes=()),
+        )
+
+
+def test_scheduled_signal_review_can_produce_an_answer():
+    frame = build_interpretation_frame(
+        source_message_ref="msg",
+        speech_act=SpeechAct.SIGNAL_REVIEW,
+        run_mode=RunMode.SCHEDULED,
+        position_ref=PositionRef(organization_id="org"),
+        desired_outcome="review account signals",
+        expected_artifact=ExpectedArtifact.ANSWER,
+        authorization=authority(writes=()),
+    )
+    assert frame.run_mode is RunMode.SCHEDULED
+
+
+def test_interactive_signal_review_cannot_emit_action_receipt():
+    with pytest.raises(ValidationError, match="incompatible"):
+        build_interpretation_frame(
+            source_message_ref="msg",
+            speech_act=SpeechAct.SIGNAL_REVIEW,
+            run_mode=RunMode.INTERACTIVE,
+            position_ref=PositionRef(organization_id="org"),
+            desired_outcome="act on signal",
+            expected_artifact=ExpectedArtifact.ACTION_RECEIPT,
+            authorization=authority(writes=("action_receipt",)),
+        )
+
+
 def test_revision_invalidation_fields_are_supported():
     frame = InterpretationFrame(
         frame_id="frame-1",

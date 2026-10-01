@@ -101,6 +101,10 @@ class InterpretationFrame(BaseModel):
 
     @model_validator(mode="after")
     def validate_authority(self) -> InterpretationFrame:
+        if self.run_mode is RunMode.SCHEDULED and self.speech_act is not SpeechAct.SIGNAL_REVIEW:
+            raise ValueError("scheduled frames must use signal_review speech act")
+        if self.run_mode in {RunMode.SCHEDULED, RunMode.PROACTIVE} and self.speech_act is SpeechAct.SIGNAL_REVIEW and self.expected_artifact not in {ExpectedArtifact.ANSWER, ExpectedArtifact.TOPIC_PROPOSAL}:
+            raise ValueError("scheduled and proactive signal_review frames may only produce answer or topic_proposal")
         if self.run_mode is RunMode.PROACTIVE and self.expected_artifact not in {ExpectedArtifact.ANSWER, ExpectedArtifact.TOPIC_PROPOSAL}:
             raise ValueError("proactive frames may only produce answer or topic_proposal")
         if self.expected_artifact not in _SPEECH_ARTIFACTS[self.speech_act]:
