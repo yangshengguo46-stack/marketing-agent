@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -122,6 +122,18 @@ class IncubationLedgerRepository:
             )
             return self._project_record(row) if row is not None else None
 
+    async def delete_project(self, project: ProjectRef) -> None:
+        """Remove an empty provisional project during a failed bootstrap rollback."""
+
+        async with self._sf() as session:
+            await session.execute(
+                delete(IncubationProjectRow).where(
+                    IncubationProjectRow.owner_user_id == project.owner_user_id,
+                    IncubationProjectRow.project_id == project.project_id,
+                )
+            )
+            await session.commit()
+
     async def list_projects(
         self,
         owner_user_id: str,
@@ -195,6 +207,19 @@ class IncubationLedgerRepository:
                 ),
             )
             return self._logical_account_record(row) if row is not None else None
+
+    async def delete_logical_account(self, logical_account: LogicalAccountRef) -> None:
+        """Remove an empty provisional logical account during rollback."""
+
+        async with self._sf() as session:
+            await session.execute(
+                delete(IncubationLogicalAccountRow).where(
+                    IncubationLogicalAccountRow.owner_user_id == logical_account.owner_user_id,
+                    IncubationLogicalAccountRow.project_id == logical_account.project_id,
+                    IncubationLogicalAccountRow.logical_account_id == logical_account.logical_account_id,
+                )
+            )
+            await session.commit()
 
     async def list_logical_accounts(
         self,
@@ -611,6 +636,19 @@ class IncubationLedgerRepository:
             if row is None or row.owner_user_id != owner_user_id:
                 return None
             return self._artifact_contract(row)
+
+    async def delete_artifact(self, artifact_id: str, *, project: ProjectRef) -> None:
+        """Delete one artifact created by a failed provisional bootstrap."""
+
+        async with self._sf() as session:
+            await session.execute(
+                delete(IncubationArtifactRow).where(
+                    IncubationArtifactRow.artifact_id == artifact_id,
+                    IncubationArtifactRow.owner_user_id == project.owner_user_id,
+                    IncubationArtifactRow.project_id == project.project_id,
+                )
+            )
+            await session.commit()
 
     async def list_artifacts(
         self,

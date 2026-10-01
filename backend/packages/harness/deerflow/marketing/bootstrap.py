@@ -13,6 +13,7 @@ from deerflow.incubation.account_audience import (
 )
 from deerflow.incubation.account_direction import AccountDirectionRepository
 from deerflow.incubation.contracts import ArtifactEnvelope
+from deerflow.incubation.host_product_profile import HostProductProfile, build_agent_self_subject
 from deerflow.marketing.position import MarketingBootstrapBrief, MarketingPositionBinding
 
 
@@ -54,6 +55,29 @@ def _validate_subject_artifacts(
             raise ValueError("marketing subject artifact project does not match binding")
         if artifact.logical_account not in {None, binding.logical_account}:
             raise ValueError("marketing subject artifact account does not match binding")
+    if subject.subject_kind == "agent_self":
+        profile_ids = [artifact_id for artifact_id in subject.basis_artifact_ids if by_id[artifact_id].artifact_type == "host_product_profile"]
+        if len(profile_ids) != 1 or len(subject.basis_artifact_ids) != 1:
+            raise ValueError("agent self subject requires one host product profile parent")
+        profile_artifact = by_id[profile_ids[0]]
+        HostProductProfile.model_validate(profile_artifact.payload)
+        expected = build_agent_self_subject(
+            user_request=subject.source_user_request,
+            profile_artifact=profile_artifact,
+        )
+        if subject != expected:
+            raise ValueError("agent self subject must match the server-owned host product profile")
+    else:
+        source_text = subject.source_user_request
+        for label, values in (
+            ("business facts", subject.business_facts),
+            ("capabilities", subject.capabilities),
+            ("resources", subject.resources),
+            ("constraints", subject.constraints),
+            ("goals", subject.goals),
+        ):
+            if any(value not in source_text for value in values):
+                raise ValueError(f"user business {label} must come from user text")
     return tuple(sorted(selected_ids))
 
 

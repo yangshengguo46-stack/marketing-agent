@@ -120,13 +120,12 @@ def _authority(runtime: Runtime) -> RoleAuthority:
 
 
 def _position_ref(runtime: Runtime, supplied: PositionRef | None) -> PositionRef:
-    if supplied is not None:
-        return PositionRef.model_validate(supplied.model_dump(mode="python"))
     context = runtime.context or {}
     raw = context.get("marketing_position_ref") if isinstance(context, dict) else None
-    if isinstance(raw, dict):
-        return PositionRef.model_validate(raw)
-    return PositionRef(position_id="marketing-position")
+    server_ref = PositionRef.model_validate(raw) if isinstance(raw, dict) else PositionRef(position_id="marketing-position")
+    if supplied is not None and PositionRef.model_validate(supplied.model_dump(mode="python")) != server_ref:
+        raise ValueError("supplied marketing position does not match the server-owned position")
+    return server_ref
 
 
 async def _scope(
@@ -135,19 +134,22 @@ async def _scope(
     repository,
     source_user_text: str,
     create: bool,
-) -> tuple[ProjectRef, LogicalAccountRef] | None:
+) -> tuple[ProjectRef, LogicalAccountRef, bool, bool] | None:
     owner_user_id = runtime_context_text(runtime, "user_id")
     thread_id = runtime_context_text(runtime, "thread_id")
     if owner_user_id is None or thread_id is None:
         return None
     selected_project_id = runtime_context_text(runtime, "incubation_project_id")
     project = ProjectRef(owner_user_id=owner_user_id, project_id=selected_project_id) if selected_project_id is not None else implicit_thread_project_ref(owner_user_id=owner_user_id, thread_id=thread_id)
+    created_project = False
+    created_account = False
     if repository is not None:
         project_record = await repository.get_project(project)
         if project_record is None:
             if selected_project_id is not None or not create:
                 return None
             await repository.create_project(project, display_name=implicit_project_display_name(source_user_text))
+            created_project = True
     elif create:
         return None
 
@@ -170,9 +172,41 @@ async def _scope(
                 logical_account,
                 display_name=implicit_project_display_name(source_user_text),
             )
+            created_account = True
     elif create:
         return None
-    return project, logical_account
+    return project, logical_account, created_project, created_account
+
+
+async def _rollback_bootstrap(
+    *,
+    repository,
+    project: ProjectRef,
+    logical_account: LogicalAccountRef,
+    artifact_ids: list[str],
+    created_project: bool,
+    created_account: bool,
+) -> None:
+    """Compensate every mutation made by an explicit bootstrap attempt."""
+
+    delete_artifact = getattr(repository, "delete_artifact", None)
+    for artifact_id in reversed(tuple(dict.fromkeys(artifact_ids))):
+        if delete_artifact is not None:
+            await delete_artifact(artifact_id, project=project)
+        elif isinstance(getattr(repository, "artifacts", None), dict):
+            repository.artifacts.pop(artifact_id, None)
+    if created_account:
+        delete_account = getattr(repository, "delete_logical_account", None)
+        if delete_account is not None:
+            await delete_account(logical_account)
+        elif isinstance(getattr(repository, "accounts", None), set):
+            repository.accounts.discard(logical_account)
+    if created_project:
+        delete_project = getattr(repository, "delete_project", None)
+        if delete_project is not None:
+            await delete_project(project)
+        elif isinstance(getattr(repository, "projects", None), set):
+            repository.projects.discard(project)
 
 
 def _user_subject(
@@ -193,15 +227,22 @@ def _user_subject(
     facts = tuple(item.strip() for item in (business_facts or [source_user_text]) if item.strip())
     if not facts or any(item not in source_user_text for item in facts):
         raise ValueError("user-business facts must come from user text")
+
+    def _source_items(values: list[str] | None, label: str) -> tuple[str, ...]:
+        items = tuple(item.strip() for item in (values or ()) if item.strip())
+        if any(item not in source_user_text for item in items):
+            raise ValueError(f"user-business {label} must come from user text")
+        return items
+
     return MarketingSubjectSnapshot(
         subject_kind="user_business",
         subject_expression=expression,
         source_user_request=source_user_text,
         business_facts=facts,
-        capabilities=tuple(item.strip() for item in (capabilities or ()) if item.strip()),
-        resources=tuple(item.strip() for item in (resources or ()) if item.strip()),
-        constraints=tuple(item.strip() for item in (constraints or ()) if item.strip()),
-        goals=tuple(item.strip() for item in (goals or ()) if item.strip()),
+        capabilities=_source_items(capabilities, "capabilities"),
+        resources=_source_items(resources, "resources"),
+        constraints=_source_items(constraints, "constraints"),
+        goals=_source_items(goals, "goals"),
     )
 
 
@@ -259,7 +300,20 @@ async def bootstrap_marketing_position_tool(
         )
         if scope is None:
             raise ValueError("marketing position scope is unavailable")
-        project, logical_account = scope
+        project, logical_account, created_project, created_account = scope
+        created_artifact_ids: list[str] = []
+        preexisting_artifact_ids: set[str] = set()
+        if requested_persistence and repository is not None:
+            try:
+                preexisting_artifact_ids = {
+                    artifact.artifact_id
+                    for artifact in await repository.list_artifacts(
+                        project,
+                        logical_account=logical_account,
+                    )
+                }
+            except Exception:
+                preexisting_artifact_ids = set()
         profile_artifact = None
         if subject_kind == "agent_self":
             profile_artifact = seal_host_product_profile(
@@ -307,7 +361,8 @@ async def bootstrap_marketing_position_tool(
             unknowns=("audience", "budget", "channel", "performance"),
         )
         if requested_persistence and profile_artifact is not None:
-            await repository.put_artifact(profile_artifact)
+            stored_profile = await repository.put_artifact(profile_artifact)
+            created_artifact_ids.append(stored_profile.artifact_id)
         brief = await build_marketing_bootstrap_brief(
             runtime=MarketingPositionRuntime(binding=binding, authority=authority, repository=repository),
             frame=frame,
@@ -319,6 +374,8 @@ async def bootstrap_marketing_position_tool(
             subject_artifacts=subject_artifacts,
             persist_frame=persist_frame or requested_persistence,
         )
+        if requested_persistence and brief.frame_artifact_id not in created_artifact_ids:
+            created_artifact_ids.append(brief.frame_artifact_id)
         if requested_persistence:
             draft = AccountDirectionProposalDraft(
                 marketing_subject=subject.subject_expression,
@@ -338,6 +395,7 @@ async def bootstrap_marketing_position_tool(
                 source_thread_id=thread_id,
                 source_run_id=run_id,
             )
+            created_artifact_ids.append(prepared.proposal_artifact.artifact_id)
             brief = brief.model_copy(update={"proposal_persistence_requested": True})
             return _terminal_command(
                 render_account_direction_proposal(prepared),
@@ -356,6 +414,28 @@ async def bootstrap_marketing_position_tool(
             runtime=runtime,
         )
     except Exception as exc:
+        if requested_persistence and repository is not None and "project" in locals() and "logical_account" in locals():
+            try:
+                if "preexisting_artifact_ids" not in locals():
+                    preexisting_artifact_ids = set()
+                try:
+                    current_artifacts = await repository.list_artifacts(
+                        project,
+                        logical_account=logical_account,
+                    )
+                    created_artifact_ids.extend(artifact.artifact_id for artifact in current_artifacts if artifact.artifact_id not in preexisting_artifact_ids)
+                except Exception:
+                    pass
+                await _rollback_bootstrap(
+                    repository=repository,
+                    project=project,
+                    logical_account=logical_account,
+                    artifact_ids=[artifact_id for artifact_id in created_artifact_ids if artifact_id not in preexisting_artifact_ids],
+                    created_project=created_project,
+                    created_account=created_account,
+                )
+            except Exception as rollback_exc:
+                logger.error("Marketing bootstrap rollback failed: %s", type(rollback_exc).__name__)
         logger.warning("Marketing position bootstrap failed: %s", type(exc).__name__)
         return _terminal_command("这次营销定位没有通过主体、项目或岗位权限校验，因此没有写入账号方向。", runtime=runtime)
 

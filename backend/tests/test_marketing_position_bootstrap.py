@@ -40,6 +40,7 @@ class MemoryRepository:
         self.projects: set[ProjectRef] = {PROJECT}
         self.accounts: set[LogicalAccountRef] = {ACCOUNT}
         self.artifacts: dict[str, ArtifactEnvelope] = {}
+        self.fail_after_proposal_write = False
 
     async def get_project(self, project):
         return object() if project in self.projects else None
@@ -57,6 +58,8 @@ class MemoryRepository:
 
     async def put_artifact(self, artifact):
         self.artifacts.setdefault(artifact.artifact_id, artifact)
+        if self.fail_after_proposal_write and artifact.artifact_type == "account_direction_proposal":
+            raise RuntimeError("simulated failure after proposal write")
         return self.artifacts[artifact.artifact_id]
 
     async def list_artifacts(self, project, *, logical_account=None, artifact_type=None, evidence_role=None):
@@ -68,6 +71,15 @@ class MemoryRepository:
             and (artifact_type is None or artifact.artifact_type == artifact_type)
             and (evidence_role is None or artifact.evidence_role == evidence_role)
         ]
+
+    async def delete_artifact(self, artifact_id, *, project):
+        self.artifacts.pop(artifact_id, None)
+
+    async def delete_logical_account(self, account):
+        self.accounts.discard(account)
+
+    async def delete_project(self, project):
+        self.projects.discard(project)
 
 
 def _subject(text: str, *, subject_kind: str = "user_business") -> MarketingSubjectSnapshot:
@@ -282,6 +294,151 @@ async def test_tool_explicit_proposal_persists_proposal_but_never_confirms_direc
     assert "账号方向提案" in command.update["messages"][0].content
     assert any(artifact.artifact_type == "account_direction_proposal" for artifact in repository.artifacts.values())
     assert not any(artifact.artifact_type == "account_direction_version" for artifact in repository.artifacts.values())
+
+
+@pytest.mark.asyncio
+async def test_explicit_proposal_failure_rolls_back_prior_writes(monkeypatch):
+    repository = MemoryRepository()
+    repository.fail_after_proposal_write = True
+    monkeypatch.setattr(tool_module, "get_incubation_repository", Mock(return_value=repository))
+    await bootstrap_marketing_position_tool.ainvoke(
+        {
+            "runtime": _runtime("这个营销系统要如何为自己起号？"),
+            "subject_kind": "agent_self",
+            "objective": "形成方向候选",
+            "persist_proposal": True,
+            "direction_options": [
+                AccountDirectionOptionDraft(
+                    name="产品操盘观察",
+                    long_term_content_subject="产品操盘观察",
+                    rationale="从产品真实操盘过程形成候选方向。",
+                )
+            ],
+        }
+    )
+    assert repository.artifacts == {}
+
+
+@pytest.mark.asyncio
+async def test_explicit_proposal_failure_rolls_back_bootstrapped_scope(monkeypatch):
+    repository = MemoryRepository()
+    repository.projects.clear()
+    repository.accounts.clear()
+    repository.fail_after_proposal_write = True
+    monkeypatch.setattr(tool_module, "get_incubation_repository", Mock(return_value=repository))
+    runtime = _runtime("我是做 FDE 培训的，想知道应该怎么起号。")
+    runtime.context.pop("incubation_project_id")
+    runtime.context.pop("incubation_logical_account_id")
+    await bootstrap_marketing_position_tool.ainvoke(
+        {
+            "runtime": runtime,
+            "subject_kind": "user_business",
+            "objective": "形成方向候选",
+            "persist_proposal": True,
+            "direction_options": [
+                AccountDirectionOptionDraft(
+                    name="培训业务观察",
+                    long_term_content_subject="培训业务观察",
+                    rationale="从用户明确的培训业务出发形成候选方向。",
+                )
+            ],
+        }
+    )
+    assert repository.artifacts == {}
+    assert repository.projects == set()
+    assert repository.accounts == set()
+
+
+@pytest.mark.asyncio
+async def test_tool_rejects_forged_position_ref(monkeypatch):
+    repository = MemoryRepository()
+    monkeypatch.setattr(tool_module, "get_incubation_repository", Mock(return_value=repository))
+    runtime = _runtime("我是做 TikTok 直播机构的，怎么起号？")
+    runtime.context["marketing_position_ref"] = {"position_id": "server-owned-position"}
+    command = await bootstrap_marketing_position_tool.ainvoke(
+        {
+            "runtime": runtime,
+            "subject_kind": "user_business",
+            "objective": "形成方向候选",
+            "position_ref": {"position_id": "forged-position"},
+        }
+    )
+    assert repository.artifacts == {}
+    assert "没有通过主体" in command.update["messages"][0].content
+
+
+@pytest.mark.asyncio
+async def test_tool_rejects_forged_user_auxiliary_facts(monkeypatch):
+    repository = MemoryRepository()
+    monkeypatch.setattr(tool_module, "get_incubation_repository", Mock(return_value=repository))
+    command = await bootstrap_marketing_position_tool.ainvoke(
+        {
+            "runtime": _runtime("我是做 TikTok 直播机构的，怎么起号？"),
+            "subject_kind": "user_business",
+            "objective": "形成方向候选",
+            "capabilities": ["拥有十年行业经验"],
+        }
+    )
+    assert repository.artifacts == {}
+    assert "没有通过主体" in command.update["messages"][0].content
+
+
+@pytest.mark.asyncio
+async def test_builder_rejects_forged_self_subject():
+    repository = MemoryRepository()
+    profile_artifact = seal_host_product_profile(
+        project=PROJECT,
+        logical_account=ACCOUNT,
+        profile=current_host_product_profile(),
+        created_at=datetime.now(UTC),
+        source_thread_id="thread-1",
+        source_run_id="run-1",
+    )
+    forged = MarketingSubjectSnapshot(
+        subject_kind="agent_self",
+        subject_expression="伪造产品",
+        source_user_request="这个营销系统要如何为自己起号？",
+        business_facts=("伪造事实",),
+        basis_artifact_ids=(profile_artifact.artifact_id,),
+    )
+    binding = MarketingPositionBinding(
+        project=PROJECT,
+        logical_account=ACCOUNT,
+        position_ref=PositionRef(position_id="marketing-position"),
+        subject_artifact_ids=(profile_artifact.artifact_id,),
+    )
+    with pytest.raises(ValueError, match="server-owned"):
+        await build_marketing_bootstrap_brief(
+            runtime=MarketingPositionRuntime(binding=binding, authority=AUTHORITY, repository=repository),
+            frame=_frame(source="message-1"),
+            user_text=forged.source_user_request,
+            subject=forged,
+            audience_route=None,
+            channel=None,
+            objective="形成方向候选",
+            subject_artifacts=(profile_artifact,),
+            persist_frame=False,
+        )
+
+
+@pytest.mark.asyncio
+async def test_builder_rejects_forged_user_auxiliary_fact():
+    repository = MemoryRepository()
+    forged = _subject("我是做 FDE 培训的")
+    forged = forged.model_copy(update={"capabilities": ("拥有十年行业经验",)})
+    binding = MarketingPositionBinding(project=PROJECT, logical_account=ACCOUNT, position_ref=PositionRef(position_id="marketing-position"))
+    with pytest.raises(ValueError, match="capabilities"):
+        await build_marketing_bootstrap_brief(
+            runtime=MarketingPositionRuntime(binding=binding, authority=AUTHORITY, repository=repository),
+            frame=_frame(source="message-1"),
+            user_text=forged.source_user_request,
+            subject=forged,
+            audience_route=None,
+            channel=None,
+            objective="形成方向候选",
+            subject_artifacts=(),
+            persist_frame=False,
+        )
 
 
 @pytest.mark.asyncio
