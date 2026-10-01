@@ -69,7 +69,7 @@ _RETRIEVAL_WARM_SHUTDOWN_TIMEOUT_SECONDS = 1.0
 async def run_marketing_review_for_app(app: FastAPI, **kwargs):
     """Run and publish one server-owned scheduled marketing review."""
 
-    from deerflow.marketing.proactive import run_scheduled_marketing_signal_review
+    from deerflow.marketing.proactive import MARKETING_REVIEW_NOTIFICATION_KEY, run_scheduled_marketing_signal_review
 
     configured_runner = getattr(app.state, "marketing_signal_review_runner", None)
     if configured_runner is not None:
@@ -84,12 +84,36 @@ async def run_marketing_review_for_app(app: FastAPI, **kwargs):
             runtime_factory=runtime_factory,
         )
     run_id = kwargs["scheduled_run_metadata"].get("run_id")
+    scheduled_metadata = kwargs["scheduled_run_metadata"]
+    thread_id = scheduled_metadata.get("thread_id")
+    owner_user_id = scheduled_metadata.get("owner_user_id")
+    thread_store = getattr(app.state, "thread_store", None)
+    if thread_store is not None and isinstance(thread_id, str) and isinstance(owner_user_id, str):
+        # The callback may run after the Lead stream has already emitted END.
+        # Persist a bounded, server-owned notification on the bound thread so
+        # clients can discover the review even when they missed the late SSE.
+        await thread_store.update_metadata(
+            thread_id,
+            {
+                MARKETING_REVIEW_NOTIFICATION_KEY: {
+                    "type": "marketing_signal_review",
+                    "scheduled_task_run_id": scheduled_metadata.get("scheduled_task_run_id"),
+                    "run_id": run_id,
+                    "review": review.model_dump(mode="json"),
+                }
+            },
+            touch=False,
+            user_id=owner_user_id,
+        )
     stream_bridge = getattr(app.state, "stream_bridge", None)
     if run_id and stream_bridge is not None:
         await stream_bridge.publish(
             str(run_id),
-            "marketing_signal_review",
-            review.model_dump(mode="json"),
+            "custom",
+            {
+                "type": "marketing_signal_review",
+                "review": review.model_dump(mode="json"),
+            },
         )
     return review
 

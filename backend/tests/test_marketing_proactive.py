@@ -108,7 +108,8 @@ def test_binding_defaults_and_bounds_review_window():
         _binding(review_window_hours=169)
 
 
-def test_schedule_request_rejects_client_scope_fields():
+@pytest.mark.parametrize("scope_field", ["project_id", "logical_account_id", "position_id"])
+def test_schedule_request_rejects_client_scope_fields(scope_field):
     with pytest.raises(ValidationError):
         scheduled_tasks.ScheduledTaskCreateRequest(
             title="Review",
@@ -116,7 +117,7 @@ def test_schedule_request_rejects_client_scope_fields():
             schedule_type="cron",
             schedule_spec={"cron": "0 9 * * *"},
             timezone="UTC",
-            project_id="forged-project",
+            **{scope_field: "forged-scope"},
         )
 
 
@@ -201,6 +202,7 @@ async def test_run_scheduled_review_requires_server_metadata_and_delegates_to_fa
             "scheduled_task_id": "task-1",
             "scheduled_task_run_id": "task-run-1",
             "thread_id": "thread-bound",
+            "scheduled_for": "2026-10-01T12:00:00+00:00",
             "context": {"non_interactive": True},
         },
         runtime_factory=factory,
@@ -233,6 +235,7 @@ async def test_run_scheduled_review_fails_closed_without_exact_scheduler_markers
         "scheduled_task_id": "task-1",
         "scheduled_task_run_id": "task-run-1",
         "thread_id": "thread-bound",
+        "scheduled_for": "2026-10-01T12:00:00+00:00",
     }
     with pytest.raises(ValueError, match="provenance"):
         await run_scheduled_marketing_signal_review(
@@ -271,7 +274,9 @@ async def test_ledger_runtime_persists_blocked_review_receipt():
             self.saved = []
 
         async def get_artifact(self, artifact_id, *, owner_user_id):
-            return artifact if artifact_id == artifact.artifact_id and owner_user_id == "owner-1" else None
+            if artifact_id == artifact.artifact_id and owner_user_id == "owner-1":
+                return artifact
+            return next((item for item in self.saved if item.artifact_id == artifact_id), None)
 
         async def put_artifact(self, value):
             self.saved.append(value)
@@ -287,8 +292,20 @@ async def test_ledger_runtime_persists_blocked_review_receipt():
             "scheduled_task_run_id": "task-run-1",
             "thread_id": "thread-bound",
             "run_id": "run-1",
+            "scheduled_for": "2026-10-01T12:00:00+00:00",
         }
     )
     assert review.topic_proposals == ()
     assert review.limitations == ("signal_provider_not_configured",)
     assert ledger.saved[0].artifact_type == "signal_review_run"
+
+    replay = await runtime.run_signal_review(
+        scheduled_run_metadata={
+            "scheduled_task_run_id": "task-run-1",
+            "thread_id": "thread-bound",
+            "run_id": "run-1",
+            "scheduled_for": "2026-10-01T12:00:00+00:00",
+        }
+    )
+    assert replay == review
+    assert len(ledger.saved) == 1

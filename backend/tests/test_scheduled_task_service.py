@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -190,6 +191,43 @@ async def test_marketing_review_failure_is_durable_after_live_launch():
     assert result["run_id"] == "run-review-failure"
     assert result["error"] == "signal provider unavailable"
     assert task_repo.updated[1]["last_error"] == "signal provider unavailable"
+
+
+@pytest.mark.asyncio
+async def test_manual_marketing_trigger_is_rejected_before_launch():
+    launched = []
+
+    async def fake_launch(**kwargs):
+        launched.append(kwargs)
+
+    row = {
+        "id": "task-marketing-manual",
+        "user_id": "user-1",
+        "thread_id": "thread-bound",
+        "context_mode": "reuse_thread",
+        "assistant_id": "lead_agent",
+        "prompt": "Review signals",
+        "marketing_binding_artifact_id": "binding-1",
+        "schedule_type": "cron",
+        "schedule_spec": {"cron": "0 9 * * *"},
+        "timezone": "UTC",
+        "status": "enabled",
+    }
+    service = ScheduledTaskService(
+        task_repo=DummyTaskRepo([row]),
+        task_run_repo=DummyRunRepo(),
+        launch_run=fake_launch,
+        marketing_review_runner=AsyncMock(),
+        poll_interval_seconds=5,
+        lease_seconds=120,
+        max_concurrent_runs=3,
+    )
+
+    result = await service.dispatch_task(row, now=datetime.now(UTC), trigger="manual")
+
+    assert result["outcome"] == "rejected"
+    assert "manual" in result["error"]
+    assert launched == []
 
 
 @pytest.mark.asyncio
@@ -514,6 +552,25 @@ async def test_handle_run_completion_persists_success():
     assert run_repo.updated[-1][0] == "task-run-6"
     assert run_repo.updated[-1][1]["status"] == "success"
     assert task_repo.rows[0]["last_error"] is None
+
+
+@pytest.mark.asyncio
+async def test_marketing_review_blocker_survives_successful_lead_completion():
+    row = _once_task_row(task_id="task-marketing-complete")
+    row.update(
+        {
+            "schedule_type": "cron",
+            "schedule_spec": {"cron": "0 9 * * *"},
+            "marketing_binding_artifact_id": "binding-1",
+            "last_error": "signal provider unavailable",
+        }
+    )
+    task_repo = DummyTaskRepo([row])
+    service = _make_service(task_repo, DummyRunRepo())
+
+    await service.handle_run_completion(_completion_record(RunStatus.success, task_id="task-marketing-complete"))
+
+    assert task_repo.rows[0]["last_error"] == "signal provider unavailable"
 
 
 def _make_service(task_repo, run_repo):

@@ -2904,14 +2904,22 @@ def test_marketing_review_runner_publishes_to_existing_run_stream():
         )
         runner = AsyncMock(return_value=review)
         bridge = SimpleNamespace(publish=AsyncMock())
-        app = SimpleNamespace(state=SimpleNamespace(marketing_signal_review_runner=runner, stream_bridge=bridge))
+        thread_store = SimpleNamespace(update_metadata=AsyncMock())
+        app = SimpleNamespace(state=SimpleNamespace(marketing_signal_review_runner=runner, stream_bridge=bridge, thread_store=thread_store))
         result = await run_marketing_review_for_app(
             app,
             binding_artifact_id="binding-1",
-            scheduled_run_metadata={"run_id": "run-1"},
+            scheduled_run_metadata={"run_id": "run-1", "thread_id": "thread-1", "owner_user_id": "owner-1"},
         )
         assert result is review
-        bridge.publish.assert_awaited_once_with("run-1", "marketing_signal_review", review.model_dump(mode="json"))
+        bridge.publish.assert_awaited_once_with(
+            "run-1",
+            "custom",
+            {"type": "marketing_signal_review", "review": review.model_dump(mode="json")},
+        )
+        thread_store.update_metadata.assert_awaited_once()
+        notification = thread_store.update_metadata.call_args.args[1]["deerflow_marketing_signal_review"]
+        assert notification["type"] == "marketing_signal_review"
 
     asyncio.run(_scenario())
 

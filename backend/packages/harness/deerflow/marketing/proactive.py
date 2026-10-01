@@ -34,6 +34,7 @@ FIXED_MARKETING_SIGNAL_REVIEW_PROMPT = (
 SCHEDULER_PROVENANCE_KEY = "scheduler_provenance"
 SCHEDULER_PROVENANCE = "deerflow.scheduler.v1"
 SCHEDULER_NON_INTERACTIVE_KEY = "scheduler_non_interactive"
+MARKETING_REVIEW_NOTIFICATION_KEY = "deerflow_marketing_signal_review"
 
 
 class MarketingScheduleBinding(BaseModel):
@@ -74,6 +75,10 @@ class _LedgerMarketingReviewRuntime:
         self._binding_artifact = binding_artifact
         self._schedule_binding = binding
         self._repository = repository
+        # Minimal test/adaptor repositories may not expose get_artifact. Keep
+        # same-process replays idempotent while the durable lookup below
+        # handles retries across processes.
+        self._review_artifacts: dict[str, ArtifactEnvelope] = {}
 
     async def run_signal_review(self, *, scheduled_run_metadata: Mapping[str, Any]) -> SignalReviewRun:
         project = ProjectRef(owner_user_id=self._schedule_binding.owner_user_id, project_id=self._schedule_binding.project_id)
@@ -87,7 +92,16 @@ class _LedgerMarketingReviewRuntime:
             logical_account=logical_account,
             position_ref=PositionRef(position_id=self._schedule_binding.position_id),
         )
-        end = datetime.now(UTC)
+        scheduled_for = scheduled_run_metadata.get("scheduled_for")
+        if not isinstance(scheduled_for, str) or not scheduled_for.strip():
+            raise ValueError("scheduled run is missing server metadata: scheduled_for")
+        try:
+            parsed = datetime.fromisoformat(scheduled_for)
+            if parsed.tzinfo is None or parsed.utcoffset() is None:
+                raise ValueError("scheduled_for must be timezone-aware")
+            end = parsed.astimezone(UTC)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("scheduled run scheduled_for is invalid") from exc
         window = SignalWindow(
             start=end.replace(microsecond=0) - timedelta(hours=self._schedule_binding.review_window_hours),
             end=end,
@@ -113,7 +127,18 @@ class _LedgerMarketingReviewRuntime:
             source_thread_id=str(scheduled_run_metadata["thread_id"])[:64],
             source_run_id=str(scheduled_run_metadata.get("run_id") or run_id)[:64],
         )
-        await self._repository.put_artifact(artifact)
+        existing = self._review_artifacts.get(artifact.artifact_id)
+        if existing is None:
+            getter = getattr(self._repository, "get_artifact", None)
+            if getter is not None:
+                existing = await getter(artifact.artifact_id, owner_user_id=self._schedule_binding.owner_user_id)
+        if existing is not None:
+            try:
+                return SignalReviewRun.model_validate(existing.payload)
+            except (AttributeError, TypeError, ValidationError) as exc:
+                raise ValueError("stored signal review artifact is invalid") from exc
+        stored = await self._repository.put_artifact(artifact)
+        self._review_artifacts[artifact.artifact_id] = stored
         return review
 
 
@@ -259,7 +284,7 @@ async def run_scheduled_marketing_signal_review(
     launch_owner_user_id = scheduled_run_metadata.get("owner_user_id")
     if not isinstance(owner_user_id, str) or not owner_user_id.strip() or launch_owner_user_id != owner_user_id:
         raise ValueError("scheduled run owner does not match the server-owned task owner")
-    for key in ("scheduled_task_id", "scheduled_task_run_id", "thread_id"):
+    for key in ("scheduled_task_id", "scheduled_task_run_id", "thread_id", "scheduled_for"):
         value = scheduled_run_metadata.get(key)
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"scheduled run is missing server metadata: {key}")
@@ -286,6 +311,7 @@ async def run_scheduled_marketing_signal_review(
 __all__ = [
     "FIXED_MARKETING_SIGNAL_REVIEW_PROMPT",
     "LedgerMarketingRuntimeFactory",
+    "MARKETING_REVIEW_NOTIFICATION_KEY",
     "SCHEDULER_NON_INTERACTIVE_KEY",
     "SCHEDULER_PROVENANCE",
     "SCHEDULER_PROVENANCE_KEY",

@@ -120,6 +120,14 @@ class ScheduledTaskService:
         now: datetime,
         trigger: str,
     ) -> dict[str, Any]:
+        if task.get("marketing_binding_artifact_id") is not None and trigger != "scheduled":
+            return {
+                "outcome": "rejected",
+                "task_run_id": None,
+                "run_id": None,
+                "thread_id": task.get("thread_id"),
+                "error": "manual triggers are not supported for marketing signal review schedules",
+            }
         if task.get("marketing_binding_artifact_id") is not None:
             if task.get("context_mode") != "reuse_thread" or not task.get("thread_id"):
                 error = "marketing signal review schedules require an existing bound thread"
@@ -260,6 +268,11 @@ class ScheduledTaskService:
                         "scheduled_owner_user_id": task.get("user_id"),
                         "owner_user_id": task.get("user_id"),
                         "thread_id": execution_thread_id,
+                        # A scheduled occurrence's due time is stable across
+                        # retries; the marketing receipt derives its bounded
+                        # window from this server-owned value instead of wall
+                        # clock time.
+                        "scheduled_for": now.astimezone(UTC).isoformat(),
                         SCHEDULER_PROVENANCE_KEY: SCHEDULER_PROVENANCE,
                         SCHEDULER_NON_INTERACTIVE_KEY: True,
                         "context": {"non_interactive": True},
@@ -566,7 +579,12 @@ class ScheduledTaskService:
         if task is None:
             return
 
-        updates: dict[str, Any] = {"last_error": error}
+        # The review callback runs after launch and can fail independently of
+        # the Lead run. Preserve that durable server-owned blocker when the
+        # Lead itself completes successfully; ordinary schedules retain their
+        # historical completion behavior.
+        review_blocker = task.get("last_error") if task.get("marketing_binding_artifact_id") is not None and terminal_status == "success" else None
+        updates: dict[str, Any] = {"last_error": review_blocker if review_blocker else error}
         if task["schedule_type"] == "once":
             # The single occurrence is consumed either way (the run did launch,
             # so re-arming risks duplicate side effects), but an interrupt ends
