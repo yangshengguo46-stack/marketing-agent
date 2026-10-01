@@ -6,7 +6,7 @@ Implemented and committed. The MarketingLoop now requires a validated `Marketing
 
 ## Commits
 
-- `b791d49d` — `feat: bind marketing loop to position lineage`
+- `2b8abae6` — `feat: bind marketing loop to position lineage`
 
 ## Files
 
