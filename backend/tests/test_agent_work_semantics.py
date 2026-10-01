@@ -39,7 +39,32 @@ def test_builds_valid_interactive_frame_and_serializes_deterministically():
     assert frame.position_ref.organization_id == "org-1"
     assert frame.referents == {"account": "acct-1"}
     assert frame.scope == ("audience", "content")
-    assert frame.model_dump_json() == frame.model_dump_json()
+    equivalent = build_interpretation_frame(
+        source_message_ref="msg-1",
+        speech_act=SpeechAct.RESEARCH,
+        run_mode=RunMode.INTERACTIVE,
+        position_ref=PositionRef(organization_id="org-1"),
+        desired_outcome=" understand the audience ",
+        expected_artifact=ExpectedArtifact.ANSWER,
+        authorization=authority(writes=()),
+        referents={"account": "acct-1"},
+        scope=["content", " audience "],
+    )
+    assert frame.frame_id == equivalent.frame_id
+    assert frame.model_dump_json() == equivalent.model_dump_json()
+
+    different_authority = build_interpretation_frame(
+        source_message_ref="msg-1",
+        speech_act=SpeechAct.RESEARCH,
+        run_mode=RunMode.INTERACTIVE,
+        position_ref=PositionRef(organization_id="org-1"),
+        desired_outcome="understand the audience",
+        expected_artifact=ExpectedArtifact.ANSWER,
+        authorization=RoleAuthority(mission="different mission"),
+        referents={"account": "acct-1"},
+        scope=["audience", "content"],
+    )
+    assert frame.frame_id != different_authority.frame_id
 
 
 def test_authority_checks_are_membership_checks():
@@ -100,6 +125,40 @@ def test_proactive_frame_is_limited_to_topic_proposal():
         authorization=authority(),
     )
     assert frame.expected_artifact is ExpectedArtifact.TOPIC_PROPOSAL
+
+
+@pytest.mark.parametrize(
+    ("speech_act", "expected_artifact"),
+    [
+        (SpeechAct.RESEARCH, ExpectedArtifact.ACTION_RECEIPT),
+        (SpeechAct.APPROVE, ExpectedArtifact.TOPIC_PROPOSAL),
+    ],
+)
+def test_speech_act_and_artifact_must_be_compatible(speech_act, expected_artifact):
+    with pytest.raises(ValidationError, match="incompatible"):
+        build_interpretation_frame(
+            source_message_ref="msg",
+            speech_act=speech_act,
+            run_mode=RunMode.INTERACTIVE,
+            position_ref=PositionRef(organization_id="org"),
+            desired_outcome="outcome",
+            expected_artifact=expected_artifact,
+            authorization=authority(writes=(expected_artifact.value,)),
+        )
+
+
+@pytest.mark.parametrize("action", ["Publish", "publish_account", "Messaging", "spending", "deletion", "identity changes"])
+def test_proactive_side_effect_aliases_are_rejected(action):
+    with pytest.raises(ValidationError, match="external side effects"):
+        build_interpretation_frame(
+            source_message_ref="msg",
+            speech_act=SpeechAct.RESEARCH,
+            run_mode=RunMode.PROACTIVE,
+            position_ref=PositionRef(organization_id="org"),
+            desired_outcome="suggest a topic",
+            expected_artifact=ExpectedArtifact.TOPIC_PROPOSAL,
+            authorization=authority(actions=(action,)),
+        )
 
 
 def test_revision_invalidation_fields_are_supported():
