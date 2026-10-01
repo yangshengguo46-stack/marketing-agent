@@ -282,3 +282,19 @@ async def test_tool_explicit_proposal_persists_proposal_but_never_confirms_direc
     assert "账号方向提案" in command.update["messages"][0].content
     assert any(artifact.artifact_type == "account_direction_proposal" for artifact in repository.artifacts.values())
     assert not any(artifact.artifact_type == "account_direction_version" for artifact in repository.artifacts.values())
+
+
+@pytest.mark.asyncio
+async def test_invalid_explicit_proposal_writes_nothing(monkeypatch):
+    repository = MemoryRepository()
+    monkeypatch.setattr(tool_module, "get_incubation_repository", Mock(return_value=repository))
+    command = await bootstrap_marketing_position_tool.ainvoke(
+        {
+            "runtime": _runtime("我是做 TikTok 直播机构的，怎么起号？"),
+            "subject_kind": "user_business",
+            "objective": "形成方向候选",
+            "persist_proposal": True,
+        }
+    )
+    assert repository.artifacts == {}
+    assert "没有写入营销定位" in command.update["messages"][0].content

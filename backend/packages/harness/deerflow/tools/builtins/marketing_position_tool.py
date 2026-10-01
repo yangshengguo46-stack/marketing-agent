@@ -244,6 +244,11 @@ async def bootstrap_marketing_position_tool(
     repository = get_incubation_repository()
     if requested_persistence and repository is None:
         return _terminal_command("营销定位台账暂时不可用，因此没有写入账号方向提案。", runtime=runtime)
+    if requested_persistence and (not direction_options or not 1 <= recommended_option_number <= len(direction_options)):
+        return _terminal_command(
+            "显式保存账号方向需要至少一个有效的方向选项，因此没有写入营销定位。",
+            runtime=runtime,
+        )
 
     try:
         scope = await _scope(
@@ -315,8 +320,6 @@ async def bootstrap_marketing_position_tool(
             persist_frame=persist_frame or requested_persistence,
         )
         if requested_persistence:
-            if not direction_options:
-                raise ValueError("direction_options are required when proposal persistence is requested")
             draft = AccountDirectionProposalDraft(
                 marketing_subject=subject.subject_expression,
                 business_goal=business_goal,
