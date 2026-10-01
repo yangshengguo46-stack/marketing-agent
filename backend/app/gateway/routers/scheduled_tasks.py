@@ -10,11 +10,17 @@ from pydantic import BaseModel, Field
 from app.gateway.authz import require_permission
 from app.gateway.deps import (
     get_config,
+    get_incubation_ledger_repo,
     get_optional_user_from_request,
     get_scheduled_task_repo,
     get_scheduled_task_run_repo,
     get_scheduled_task_service,
     get_thread_store,
+)
+from deerflow.marketing.proactive import (
+    FIXED_MARKETING_SIGNAL_REVIEW_PROMPT,
+    create_marketing_signal_schedule,
+    load_marketing_schedule_binding,
 )
 from deerflow.scheduler.schedules import (
     next_run_at as compute_next_run_at,
@@ -37,6 +43,8 @@ def _ensure_task_mutable(task: dict[str, Any]) -> None:
 
 
 class ScheduledTaskCreateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
     thread_id: ThreadId | None = None
     context_mode: str = "fresh_thread_per_run"
     title: str = Field(min_length=1)
@@ -44,15 +52,19 @@ class ScheduledTaskCreateRequest(BaseModel):
     schedule_type: str
     schedule_spec: dict[str, Any]
     timezone: str
+    marketing_binding_artifact_id: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 class ScheduledTaskUpdateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
     context_mode: str | None = None
     thread_id: ThreadId | None = None
     title: str | None = Field(default=None, min_length=1)
     prompt: str | None = Field(default=None, min_length=1)
     schedule_spec: dict[str, Any] | None = None
     timezone: str | None = None
+    marketing_binding_artifact_id: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 @router.get("/scheduled-tasks")
@@ -109,6 +121,31 @@ async def create_scheduled_task(request: Request, body: ScheduledTaskCreateReque
             detail=(f"once schedule must be at least {config.scheduler.min_once_delay_seconds} seconds in the future"),
         )
 
+    if body.marketing_binding_artifact_id is not None:
+        if body.schedule_type != "cron":
+            raise HTTPException(status_code=422, detail="marketing signal review schedules require cron")
+        artifact_repository = get_incubation_ledger_repo(request)
+        try:
+            binding = await load_marketing_schedule_binding(
+                binding_artifact_id=body.marketing_binding_artifact_id,
+                owner_user_id=str(user.id),
+                artifact_repository=artifact_repository,
+            )
+            created = await create_marketing_signal_schedule(
+                user_id=str(user.id),
+                binding=binding,
+                cron=schedule_spec["cron"],
+                timezone=body.timezone,
+                task_repository=repo,
+                artifact_repository=artifact_repository,
+                title=body.title,
+                thread_id=body.thread_id,
+                context_mode=body.context_mode,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return created
+
     return await repo.create(
         task_id=f"task-{uuid.uuid4().hex}",
         user_id=str(user.id),
@@ -151,6 +188,27 @@ async def update_scheduled_task(task_id: str, request: Request, body: ScheduledT
     _ensure_task_mutable(existing)
 
     updates = body.model_dump(exclude_none=True)
+    if body.marketing_binding_artifact_id is not None:
+        if existing.get("schedule_type") != "cron":
+            raise HTTPException(status_code=422, detail="marketing signal review schedules require cron")
+        artifact_repository = get_incubation_ledger_repo(request)
+        try:
+            binding = await load_marketing_schedule_binding(
+                binding_artifact_id=body.marketing_binding_artifact_id,
+                owner_user_id=str(user.id),
+                artifact_repository=artifact_repository,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        updates["marketing_binding_artifact_id"] = binding.binding_artifact_id
+        updates["prompt"] = FIXED_MARKETING_SIGNAL_REVIEW_PROMPT
+    elif existing.get("marketing_binding_artifact_id") is not None:
+        # The proactive task prompt is server-owned and cannot be replaced by
+        # an ordinary schedule edit.
+        updates["prompt"] = FIXED_MARKETING_SIGNAL_REVIEW_PROMPT
+    if existing.get("marketing_binding_artifact_id") is not None or body.marketing_binding_artifact_id is not None:
+        if "prompt" in updates:
+            updates["prompt"] = FIXED_MARKETING_SIGNAL_REVIEW_PROMPT
     if "context_mode" in updates:
         if updates["context_mode"] not in {"fresh_thread_per_run", "reuse_thread"}:
             raise HTTPException(status_code=422, detail="Unsupported context_mode")

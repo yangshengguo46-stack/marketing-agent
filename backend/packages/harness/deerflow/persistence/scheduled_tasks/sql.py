@@ -44,6 +44,7 @@ class ScheduledTaskRepository:
         schedule_spec: dict[str, Any],
         timezone: str,
         next_run_at: datetime | None,
+        marketing_binding_artifact_id: str | None = None,
     ) -> dict[str, Any]:
         now = datetime.now(UTC)
         row = ScheduledTaskRow(
@@ -54,6 +55,7 @@ class ScheduledTaskRepository:
             assistant_id=assistant_id,
             title=title,
             prompt=prompt,
+            marketing_binding_artifact_id=marketing_binding_artifact_id,
             schedule_type=schedule_type,
             schedule_spec=schedule_spec,
             timezone=timezone,

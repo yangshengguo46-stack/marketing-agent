@@ -194,16 +194,25 @@ class ScheduledTaskService:
         # still takes the retention path instead of the release-the-slot path.
         launch_succeeded = False
         try:
+            launch_metadata = {
+                "scheduled_task_id": task["id"],
+                "scheduled_task_run_id": task_run_id,
+                "scheduled_trigger": trigger,
+            }
+            binding_artifact_id = task.get("marketing_binding_artifact_id")
+            if binding_artifact_id is not None:
+                launch_metadata.update(
+                    {
+                        "marketing_binding_artifact_id": binding_artifact_id,
+                        "scheduled_owner_user_id": task.get("user_id"),
+                    }
+                )
             result = await self._launch_run(
                 thread_id=execution_thread_id,
                 assistant_id=task.get("assistant_id"),
                 prompt=task["prompt"],
                 owner_user_id=task.get("user_id"),
-                metadata={
-                    "scheduled_task_id": task["id"],
-                    "scheduled_task_run_id": task_run_id,
-                    "scheduled_trigger": trigger,
-                },
+                metadata=launch_metadata,
             )
             launch_succeeded = True
             launched_run_id = result["run_id"]
