@@ -66,6 +66,34 @@ _SHUTDOWN_HOOK_TIMEOUT_SECONDS = 5.0
 _RETRIEVAL_WARM_SHUTDOWN_TIMEOUT_SECONDS = 1.0
 
 
+async def run_marketing_review_for_app(app: FastAPI, **kwargs):
+    """Run and publish one server-owned scheduled marketing review."""
+
+    from deerflow.marketing.proactive import run_scheduled_marketing_signal_review
+
+    configured_runner = getattr(app.state, "marketing_signal_review_runner", None)
+    if configured_runner is not None:
+        review = await configured_runner(**kwargs)
+    else:
+        runtime_factory = getattr(app.state, "marketing_runtime_factory", None)
+        if runtime_factory is None:
+            raise ValueError("marketing signal review runtime is not configured")
+        review = await run_scheduled_marketing_signal_review(
+            binding_artifact_id=kwargs["binding_artifact_id"],
+            scheduled_run_metadata=kwargs["scheduled_run_metadata"],
+            runtime_factory=runtime_factory,
+        )
+    run_id = kwargs["scheduled_run_metadata"].get("run_id")
+    stream_bridge = getattr(app.state, "stream_bridge", None)
+    if run_id and stream_bridge is not None:
+        await stream_bridge.publish(
+            str(run_id),
+            "marketing_signal_review",
+            review.model_dump(mode="json"),
+        )
+    return review
+
+
 async def _ensure_admin_user(app: FastAPI) -> None:
     """Startup hook: handle first boot and migrate orphan threads otherwise.
 
@@ -320,12 +348,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         try:
             from app.gateway.services import launch_scheduled_thread_run
             from app.scheduler import ScheduledTaskService
+            from deerflow.marketing.proactive import LedgerMarketingRuntimeFactory
+
+            if getattr(app.state, "incubation_ledger_repo", None) is not None:
+                app.state.marketing_runtime_factory = LedgerMarketingRuntimeFactory(app.state.incubation_ledger_repo)
 
             if getattr(app.state, "scheduled_task_repo", None) is not None and getattr(app.state, "scheduled_task_run_repo", None) is not None:
                 scheduled_task_service = ScheduledTaskService(
                     task_repo=app.state.scheduled_task_repo,
                     task_run_repo=app.state.scheduled_task_run_repo,
                     launch_run=lambda **kwargs: launch_scheduled_thread_run(app=app, **kwargs),
+                    marketing_review_runner=lambda **kwargs: run_marketing_review_for_app(app, **kwargs),
                     poll_interval_seconds=startup_config.scheduler.poll_interval_seconds,
                     lease_seconds=startup_config.scheduler.lease_seconds,
                     max_concurrent_runs=startup_config.scheduler.max_concurrent_runs,

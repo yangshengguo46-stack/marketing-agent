@@ -1585,11 +1585,41 @@ async def launch_scheduled_thread_run(
             ),
             cookies={},
         )
+    # Scheduler metadata is server-owned.  A caller of this internal helper
+    # cannot smuggle a different owner/thread/provenance into the run.  For
+    # ordinary schedules we preserve the historical metadata unchanged.
+    launch_metadata = dict(metadata or {})
+    binding_artifact_id = launch_metadata.get("marketing_binding_artifact_id")
+    if binding_artifact_id is not None:
+        from deerflow.marketing.proactive import (
+            SCHEDULER_NON_INTERACTIVE_KEY,
+            SCHEDULER_PROVENANCE,
+            SCHEDULER_PROVENANCE_KEY,
+        )
+
+        if launch_metadata.get(SCHEDULER_PROVENANCE_KEY) != SCHEDULER_PROVENANCE:
+            raise ValueError("marketing scheduled runs require server scheduler provenance")
+        if not isinstance(owner_user_id, str) or not owner_user_id.strip():
+            raise ValueError("marketing scheduled runs require an authenticated owner")
+        if launch_metadata.get("scheduled_trigger") != "scheduled":
+            raise ValueError("marketing scheduled runs require the scheduler trigger")
+        for key in ("scheduled_task_id", "scheduled_task_run_id"):
+            value = launch_metadata.get(key)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"marketing scheduled runs require {key}")
+        launch_metadata.update(
+            {
+                "owner_user_id": owner_user_id,
+                "scheduled_owner_user_id": owner_user_id,
+                "thread_id": thread_id,
+                SCHEDULER_NON_INTERACTIVE_KEY: True,
+            }
+        )
     body = RunCreateRequest(
         assistant_id=assistant_id,
         input={"messages": [{"role": "user", "content": prompt}]},
         command=None,
-        metadata=metadata or {},
+        metadata=launch_metadata,
         config=None,
         # ``user_id`` mirrors what IM channels put in ``body.context`` so
         # runtime-context consumers without a ContextVar fallback (e.g.

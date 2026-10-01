@@ -109,6 +109,90 @@ async def test_service_claims_and_dispatches_due_task():
 
 
 @pytest.mark.asyncio
+async def test_marketing_dispatch_rejects_unbound_fresh_thread():
+    launched = []
+
+    async def fake_launch(**kwargs):
+        launched.append(kwargs)
+        return {"run_id": "run-should-not-start", "thread_id": kwargs["thread_id"]}
+
+    task_repo = DummyTaskRepo(
+        [
+            {
+                "id": "task-marketing-unbound",
+                "user_id": "user-1",
+                "thread_id": None,
+                "context_mode": "fresh_thread_per_run",
+                "assistant_id": "lead_agent",
+                "prompt": "Review signals",
+                "marketing_binding_artifact_id": "binding-1",
+                "schedule_type": "cron",
+                "schedule_spec": {"cron": "0 9 * * *"},
+                "timezone": "UTC",
+                "status": "enabled",
+            }
+        ]
+    )
+    run_repo = DummyRunRepo()
+    service = ScheduledTaskService(
+        task_repo=task_repo,
+        task_run_repo=run_repo,
+        launch_run=fake_launch,
+        poll_interval_seconds=5,
+        lease_seconds=120,
+        max_concurrent_runs=3,
+    )
+
+    result = await service.dispatch_task(task_repo.rows[0], now=datetime.now(UTC), trigger="scheduled")
+
+    assert result["outcome"] == "failed"
+    assert "bound thread" in result["error"]
+    assert launched == []
+    assert run_repo.created is None
+
+
+@pytest.mark.asyncio
+async def test_marketing_review_failure_is_durable_after_live_launch():
+    async def fake_launch(**kwargs):
+        return {"run_id": "run-review-failure", "thread_id": kwargs["thread_id"]}
+
+    async def failed_review(**_kwargs):
+        raise ValueError("signal provider unavailable")
+
+    row = {
+        "id": "task-marketing-failure",
+        "user_id": "user-1",
+        "thread_id": "thread-bound",
+        "context_mode": "reuse_thread",
+        "assistant_id": "lead_agent",
+        "prompt": "Review signals",
+        "marketing_binding_artifact_id": "binding-1",
+        "schedule_type": "cron",
+        "schedule_spec": {"cron": "0 9 * * *"},
+        "timezone": "UTC",
+        "status": "enabled",
+    }
+    task_repo = DummyTaskRepo([row])
+    run_repo = DummyRunRepo()
+    service = ScheduledTaskService(
+        task_repo=task_repo,
+        task_run_repo=run_repo,
+        launch_run=fake_launch,
+        marketing_review_runner=failed_review,
+        poll_interval_seconds=5,
+        lease_seconds=120,
+        max_concurrent_runs=3,
+    )
+
+    result = await service.dispatch_task(row, now=datetime.now(UTC), trigger="scheduled")
+
+    assert result["outcome"] == "launched"
+    assert result["run_id"] == "run-review-failure"
+    assert result["error"] == "signal provider unavailable"
+    assert task_repo.updated[1]["last_error"] == "signal provider unavailable"
+
+
+@pytest.mark.asyncio
 async def test_manual_trigger_keeps_paused_cron_task_paused():
     async def fake_launch(**kwargs):
         return {"run_id": "run-2", "thread_id": kwargs["thread_id"]}

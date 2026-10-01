@@ -124,6 +124,8 @@ async def create_scheduled_task(request: Request, body: ScheduledTaskCreateReque
     if body.marketing_binding_artifact_id is not None:
         if body.schedule_type != "cron":
             raise HTTPException(status_code=422, detail="marketing signal review schedules require cron")
+        if body.context_mode != "reuse_thread" or body.thread_id is None:
+            raise HTTPException(status_code=422, detail="marketing signal review schedules require reuse_thread with thread_id")
         artifact_repository = get_incubation_ledger_repo(request)
         try:
             binding = await load_marketing_schedule_binding(
@@ -191,6 +193,8 @@ async def update_scheduled_task(task_id: str, request: Request, body: ScheduledT
     if body.marketing_binding_artifact_id is not None:
         if existing.get("schedule_type") != "cron":
             raise HTTPException(status_code=422, detail="marketing signal review schedules require cron")
+        if body.thread_id is None and existing.get("thread_id") is None:
+            raise HTTPException(status_code=422, detail="marketing signal review schedules require thread_id")
         artifact_repository = get_incubation_ledger_repo(request)
         try:
             binding = await load_marketing_schedule_binding(
@@ -214,6 +218,9 @@ async def update_scheduled_task(task_id: str, request: Request, body: ScheduledT
             raise HTTPException(status_code=422, detail="Unsupported context_mode")
     effective_context_mode = str(updates.get("context_mode", existing["context_mode"]))
     effective_thread_id = updates.get("thread_id", existing.get("thread_id"))
+    if existing.get("marketing_binding_artifact_id") is not None or body.marketing_binding_artifact_id is not None:
+        if effective_context_mode != "reuse_thread" or not effective_thread_id:
+            raise HTTPException(status_code=422, detail="marketing signal review schedules require reuse_thread with thread_id")
     if effective_context_mode == "reuse_thread":
         if not effective_thread_id:
             raise HTTPException(status_code=422, detail="reuse_thread requires thread_id")

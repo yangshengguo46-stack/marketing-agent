@@ -11,17 +11,29 @@ from __future__ import annotations
 import inspect
 import uuid
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from deerflow.marketing.position import MarketingPositionRuntime
+from deerflow.agent_work.position import PositionRef
+from deerflow.incubation.contracts import ArtifactEnvelope, LogicalAccountRef, ProjectRef
+from deerflow.marketing.position import MarketingPositionBinding
+from deerflow.marketing.signals import SignalReviewRun, SignalWindow
 from deerflow.scheduler.schedules import next_run_at, normalize_cron_expression, validate_timezone
 
 FIXED_MARKETING_SIGNAL_REVIEW_PROMPT = (
     "Review the latest authorized marketing signals for the bound position. Return evidence-backed topic proposals or explicit blockers. Do not confirm directions, publish, message, spend, or take external actions."
 )
+
+# These values are part of the internal scheduler-to-runtime contract.  They
+# are deliberately separate from ordinary request metadata: the scheduler
+# supplies both markers and the runtime rejects a partial or client-shaped
+# copy.  Keeping the contract in one harness module also prevents Gateway
+# routes and Lead tools from inventing slightly different spellings.
+SCHEDULER_PROVENANCE_KEY = "scheduler_provenance"
+SCHEDULER_PROVENANCE = "deerflow.scheduler.v1"
+SCHEDULER_NON_INTERACTIVE_KEY = "scheduler_non_interactive"
 
 
 class MarketingScheduleBinding(BaseModel):
@@ -46,7 +58,81 @@ class MarketingScheduleBinding(BaseModel):
 
 
 class MarketingRuntimeFactory(Protocol):
-    async def from_binding_artifact(self, *, binding_artifact_id: str, owner_user_id: str) -> MarketingPositionRuntime: ...
+    async def from_binding_artifact(self, *, binding_artifact_id: str, owner_user_id: str) -> Any: ...
+
+
+class _LedgerMarketingReviewRuntime:
+    """Concrete scheduler runtime backed by the incubation ledger.
+
+    The Lead run remains the single user-visible executor.  This adapter seals
+    the bounded review receipt after the run is admitted; deployments may add a
+    signal provider later, while an unavailable provider produces an explicit,
+    persisted blocker instead of silently dropping the scheduled occurrence.
+    """
+
+    def __init__(self, *, binding_artifact: ArtifactEnvelope, binding: MarketingScheduleBinding, repository: Any) -> None:
+        self._binding_artifact = binding_artifact
+        self._schedule_binding = binding
+        self._repository = repository
+
+    async def run_signal_review(self, *, scheduled_run_metadata: Mapping[str, Any]) -> SignalReviewRun:
+        project = ProjectRef(owner_user_id=self._schedule_binding.owner_user_id, project_id=self._schedule_binding.project_id)
+        logical_account = LogicalAccountRef(
+            owner_user_id=self._schedule_binding.owner_user_id,
+            project_id=self._schedule_binding.project_id,
+            logical_account_id=self._schedule_binding.logical_account_id,
+        )
+        position_binding = MarketingPositionBinding(
+            project=project,
+            logical_account=logical_account,
+            position_ref=PositionRef(position_id=self._schedule_binding.position_id),
+        )
+        end = datetime.now(UTC)
+        window = SignalWindow(
+            start=end.replace(microsecond=0) - timedelta(hours=self._schedule_binding.review_window_hours),
+            end=end,
+            timezone="UTC",
+            label="scheduled",
+        )
+        run_id = str(scheduled_run_metadata["scheduled_task_run_id"])
+        review = SignalReviewRun(
+            run_id=f"signal-review-{run_id}",
+            binding=position_binding,
+            frame_artifact_id=self._binding_artifact.artifact_id,
+            window=window,
+            limitations=("signal_provider_not_configured",),
+        )
+        artifact = ArtifactEnvelope.seal(
+            project=project,
+            logical_account=logical_account,
+            artifact_type="signal_review_run",
+            version=1,
+            payload=review.model_dump(mode="json"),
+            parents=(self._binding_artifact.to_parent_ref(),),
+            created_at=end,
+            source_thread_id=str(scheduled_run_metadata["thread_id"])[:64],
+            source_run_id=str(scheduled_run_metadata.get("run_id") or run_id)[:64],
+        )
+        await self._repository.put_artifact(artifact)
+        return review
+
+
+class LedgerMarketingRuntimeFactory:
+    """Build the production scheduler adapter from the owner-scoped ledger."""
+
+    def __init__(self, artifact_repository: Any) -> None:
+        self._artifact_repository = artifact_repository
+
+    async def from_binding_artifact(self, *, binding_artifact_id: str, owner_user_id: str) -> _LedgerMarketingReviewRuntime:
+        artifact = await self._artifact_repository.get_artifact(binding_artifact_id, owner_user_id=owner_user_id)
+        if artifact is None:
+            raise ValueError("marketing binding artifact is unavailable")
+        binding = await load_marketing_schedule_binding(
+            binding_artifact_id=binding_artifact_id,
+            owner_user_id=owner_user_id,
+            artifact_repository=self._artifact_repository,
+        )
+        return _LedgerMarketingReviewRuntime(binding_artifact=artifact, binding=binding, repository=self._artifact_repository)
 
 
 def _artifact_value(artifact: Any, name: str, default: Any = None) -> Any:
@@ -123,10 +209,8 @@ async def create_marketing_signal_schedule(
     )
     if resolved != binding:
         raise ValueError("marketing binding is not the server-owned artifact")
-    if context_mode not in {"fresh_thread_per_run", "reuse_thread"}:
-        raise ValueError("unsupported context_mode")
-    if context_mode == "reuse_thread" and not thread_id:
-        raise ValueError("reuse_thread requires thread_id")
+    if context_mode != "reuse_thread" or not thread_id:
+        raise ValueError("marketing signal review schedules require reuse_thread with thread_id")
     validate_timezone(timezone)
     normalized_cron = normalize_cron_expression(cron)
     schedule_spec = {"cron": normalized_cron}
@@ -156,21 +240,29 @@ async def run_scheduled_marketing_signal_review(
     binding_artifact_id: str,
     scheduled_run_metadata: Mapping[str, Any],
     runtime_factory: MarketingRuntimeFactory,
-) -> Any:
+) -> SignalReviewRun:
     """Resolve a binding and invoke the runtime's bounded review operation."""
 
     metadata_id = scheduled_run_metadata.get("marketing_binding_artifact_id")
     if metadata_id != binding_artifact_id:
         raise ValueError("scheduled run binding metadata does not match binding artifact")
-    trigger = scheduled_run_metadata.get("scheduled_trigger")
-    if trigger not in {None, "scheduled"}:
+    if scheduled_run_metadata.get(SCHEDULER_PROVENANCE_KEY) != SCHEDULER_PROVENANCE:
+        raise ValueError("marketing signal reviews require server scheduler provenance")
+    if scheduled_run_metadata.get("scheduled_trigger") != "scheduled":
         raise ValueError("marketing signal reviews must run from the scheduler")
-    context = scheduled_run_metadata.get("context")
-    if isinstance(context, Mapping) and context.get("non_interactive") is False:
-        raise ValueError("marketing signal reviews require non-interactive context")
-    owner_user_id = scheduled_run_metadata.get("owner_user_id") or scheduled_run_metadata.get("scheduled_owner_user_id")
-    if not isinstance(owner_user_id, str) or not owner_user_id.strip():
-        raise ValueError("scheduled run is missing its server-owned marketing binding owner")
+    if scheduled_run_metadata.get(SCHEDULER_NON_INTERACTIVE_KEY) is not True:
+        raise ValueError("marketing signal reviews require a positive non-interactive marker")
+    # The owner is copied from the authenticated scheduler task row into both
+    # fields.  Requiring equality prevents a spoofed binding owner from being
+    # selected through a second, fallback metadata key.
+    owner_user_id = scheduled_run_metadata.get("scheduled_owner_user_id")
+    launch_owner_user_id = scheduled_run_metadata.get("owner_user_id")
+    if not isinstance(owner_user_id, str) or not owner_user_id.strip() or launch_owner_user_id != owner_user_id:
+        raise ValueError("scheduled run owner does not match the server-owned task owner")
+    for key in ("scheduled_task_id", "scheduled_task_run_id", "thread_id"):
+        value = scheduled_run_metadata.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"scheduled run is missing server metadata: {key}")
     runtime = await runtime_factory.from_binding_artifact(
         binding_artifact_id=binding_artifact_id,
         owner_user_id=owner_user_id,
@@ -183,12 +275,20 @@ async def run_scheduled_marketing_signal_review(
             result = method(scheduled_run_metadata=scheduled_run_metadata)
         else:
             result = method()
-        return await result if inspect.isawaitable(result) else result
+        value = await result if inspect.isawaitable(result) else result
+        try:
+            return value if isinstance(value, SignalReviewRun) else SignalReviewRun.model_validate(value)
+        except (ValidationError, TypeError, ValueError) as exc:
+            raise ValueError("marketing runtime returned an invalid SignalReviewRun") from exc
     raise ValueError("marketing runtime does not provide a signal review operation")
 
 
 __all__ = [
     "FIXED_MARKETING_SIGNAL_REVIEW_PROMPT",
+    "LedgerMarketingRuntimeFactory",
+    "SCHEDULER_NON_INTERACTIVE_KEY",
+    "SCHEDULER_PROVENANCE",
+    "SCHEDULER_PROVENANCE_KEY",
     "MarketingRuntimeFactory",
     "MarketingScheduleBinding",
     "create_marketing_signal_schedule",

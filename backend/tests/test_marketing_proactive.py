@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -7,12 +8,17 @@ import pytest
 from pydantic import ValidationError
 
 from app.gateway.routers import scheduled_tasks
+from deerflow.agent_work.position import PositionRef
+from deerflow.incubation.contracts import ArtifactEnvelope, LogicalAccountRef, ProjectRef
+from deerflow.marketing.position import MarketingPositionBinding
 from deerflow.marketing.proactive import (
     FIXED_MARKETING_SIGNAL_REVIEW_PROMPT,
+    LedgerMarketingRuntimeFactory,
     MarketingScheduleBinding,
     create_marketing_signal_schedule,
     run_scheduled_marketing_signal_review,
 )
+from deerflow.marketing.signals import SignalReviewRun, SignalWindow
 
 
 def _binding(**overrides):
@@ -67,6 +73,8 @@ async def test_create_marketing_signal_schedule_uses_server_owned_binding_and_de
         timezone="UTC",
         task_repository=tasks,
         artifact_repository=_ArtifactRepository(artifact),
+        thread_id="thread-bound",
+        context_mode="reuse_thread",
     )
 
     assert created["marketing_binding_artifact_id"] == binding.binding_artifact_id
@@ -87,6 +95,8 @@ async def test_create_marketing_signal_schedule_rejects_forged_scope():
             timezone="UTC",
             task_repository=_TaskRepository(),
             artifact_repository=_ArtifactRepository(),
+            thread_id="thread-bound",
+            context_mode="reuse_thread",
         )
 
 
@@ -129,6 +139,8 @@ async def test_router_marketing_schedule_overrides_client_prompt():
         schedule_spec={"cron": "0 9 * * *"},
         timezone="UTC",
         marketing_binding_artifact_id=binding.binding_artifact_id,
+        thread_id="thread-bound",
+        context_mode="reuse_thread",
     )
     user = SimpleNamespace(id=binding.owner_user_id)
     config = SimpleNamespace(scheduler=SimpleNamespace(min_once_delay_seconds=60))
@@ -164,7 +176,17 @@ async def test_router_marketing_schedule_overrides_client_prompt():
 async def test_run_scheduled_review_requires_server_metadata_and_delegates_to_factory():
     runtime = SimpleNamespace()
     factory = SimpleNamespace(from_binding_artifact=AsyncMock(return_value=runtime))
-    review = SimpleNamespace(run_id="review-1")
+    now = datetime.now(UTC)
+    review = SignalReviewRun(
+        run_id="review-1",
+        binding=MarketingPositionBinding(
+            project=ProjectRef(owner_user_id="owner-1", project_id="project-1"),
+            logical_account=LogicalAccountRef(owner_user_id="owner-1", project_id="project-1", logical_account_id="account-1"),
+            position_ref=PositionRef(position_id="position-1"),
+        ),
+        frame_artifact_id="frame-1",
+        window=SignalWindow(start=now - timedelta(hours=48), end=now, timezone="UTC"),
+    )
     runtime.run_signal_review = AsyncMock(return_value=review)
 
     result = await run_scheduled_marketing_signal_review(
@@ -173,6 +195,12 @@ async def test_run_scheduled_review_requires_server_metadata_and_delegates_to_fa
             "marketing_binding_artifact_id": "binding-1",
             "scheduled_trigger": "scheduled",
             "scheduled_owner_user_id": "owner-1",
+            "owner_user_id": "owner-1",
+            "scheduler_provenance": "deerflow.scheduler.v1",
+            "scheduler_non_interactive": True,
+            "scheduled_task_id": "task-1",
+            "scheduled_task_run_id": "task-run-1",
+            "thread_id": "thread-bound",
             "context": {"non_interactive": True},
         },
         runtime_factory=factory,
@@ -192,3 +220,75 @@ async def test_run_scheduled_review_rejects_metadata_binding_mismatch():
             scheduled_run_metadata={"marketing_binding_artifact_id": "other-binding"},
             runtime_factory=factory,
         )
+
+
+@pytest.mark.asyncio
+async def test_run_scheduled_review_fails_closed_without_exact_scheduler_markers():
+    factory = SimpleNamespace(from_binding_artifact=AsyncMock())
+    metadata = {
+        "marketing_binding_artifact_id": "binding-1",
+        "scheduled_trigger": "scheduled",
+        "scheduled_owner_user_id": "owner-1",
+        "owner_user_id": "owner-1",
+        "scheduled_task_id": "task-1",
+        "scheduled_task_run_id": "task-run-1",
+        "thread_id": "thread-bound",
+    }
+    with pytest.raises(ValueError, match="provenance"):
+        await run_scheduled_marketing_signal_review(
+            binding_artifact_id="binding-1",
+            scheduled_run_metadata=metadata,
+            runtime_factory=factory,
+        )
+    metadata["scheduler_provenance"] = "deerflow.scheduler.v1"
+    with pytest.raises(ValueError, match="positive non-interactive"):
+        await run_scheduled_marketing_signal_review(
+            binding_artifact_id="binding-1",
+            scheduled_run_metadata=metadata,
+            runtime_factory=factory,
+        )
+
+
+@pytest.mark.asyncio
+async def test_ledger_runtime_persists_blocked_review_receipt():
+    project = ProjectRef(owner_user_id="owner-1", project_id="project-1")
+    account = LogicalAccountRef(owner_user_id="owner-1", project_id="project-1", logical_account_id="account-1")
+    binding = _binding()
+    artifact = ArtifactEnvelope.seal(
+        project=project,
+        logical_account=account,
+        artifact_type="marketing_position_binding",
+        version=1,
+        payload={key: value for key, value in binding.model_dump(mode="json").items() if key != "binding_artifact_id"},
+        parents=(),
+        created_at=datetime.now(UTC),
+        source_thread_id="thread-bound",
+        source_run_id="run-bootstrap",
+    )
+
+    class _Ledger:
+        def __init__(self):
+            self.saved = []
+
+        async def get_artifact(self, artifact_id, *, owner_user_id):
+            return artifact if artifact_id == artifact.artifact_id and owner_user_id == "owner-1" else None
+
+        async def put_artifact(self, value):
+            self.saved.append(value)
+            return value
+
+    ledger = _Ledger()
+    runtime = await LedgerMarketingRuntimeFactory(ledger).from_binding_artifact(
+        binding_artifact_id=artifact.artifact_id,
+        owner_user_id="owner-1",
+    )
+    review = await runtime.run_signal_review(
+        scheduled_run_metadata={
+            "scheduled_task_run_id": "task-run-1",
+            "thread_id": "thread-bound",
+            "run_id": "run-1",
+        }
+    )
+    assert review.topic_proposals == ()
+    assert review.limitations == ("signal_provider_not_configured",)
+    assert ledger.saved[0].artifact_type == "signal_review_run"

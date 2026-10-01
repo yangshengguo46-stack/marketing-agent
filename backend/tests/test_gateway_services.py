@@ -2823,6 +2823,99 @@ def test_launch_scheduled_thread_run_rejects_legacy_auth_token():
     asyncio.run(_scenario())
 
 
+def test_launch_scheduled_marketing_run_overwrites_owner_and_requires_provenance():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from app.gateway.services import launch_scheduled_thread_run
+
+    async def _scenario():
+        captured: dict[str, object] = {}
+
+        async def fake_start_run(body, thread_id, request):
+            captured["body"] = body
+            captured["thread_id"] = thread_id
+            return SimpleNamespace(run_id="run-marketing", thread_id=thread_id)
+
+        metadata = {
+            "marketing_binding_artifact_id": "binding-1",
+            "scheduler_provenance": "deerflow.scheduler.v1",
+            "scheduled_task_id": "task-1",
+            "scheduled_task_run_id": "task-run-1",
+            "scheduled_trigger": "scheduled",
+            "scheduled_owner_user_id": "spoofed-owner",
+            "owner_user_id": "spoofed-owner",
+        }
+        with patch("app.gateway.services.start_run", side_effect=fake_start_run):
+            result = await launch_scheduled_thread_run(
+                thread_id="thread-marketing",
+                assistant_id="lead_agent",
+                prompt="Review signals",
+                app=SimpleNamespace(state=SimpleNamespace()),
+                owner_user_id="owner-1",
+                metadata=metadata,
+            )
+        body = captured["body"]
+        assert body.metadata["owner_user_id"] == "owner-1"
+        assert body.metadata["scheduled_owner_user_id"] == "owner-1"
+        assert body.metadata["thread_id"] == "thread-marketing"
+        assert body.metadata["scheduler_non_interactive"] is True
+        assert body.context["non_interactive"] is True
+        assert result == {"run_id": "run-marketing", "thread_id": "thread-marketing"}
+
+        with pytest.raises(ValueError, match="provenance"):
+            await launch_scheduled_thread_run(
+                thread_id="thread-marketing",
+                assistant_id="lead_agent",
+                prompt="Review signals",
+                app=SimpleNamespace(state=SimpleNamespace()),
+                owner_user_id="owner-1",
+                metadata={"marketing_binding_artifact_id": "binding-1"},
+            )
+
+    asyncio.run(_scenario())
+
+
+def test_marketing_review_runner_publishes_to_existing_run_stream():
+    import asyncio
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.gateway.app import run_marketing_review_for_app
+    from deerflow.agent_work.position import PositionRef
+    from deerflow.incubation.contracts import LogicalAccountRef, ProjectRef
+    from deerflow.marketing.position import MarketingPositionBinding
+    from deerflow.marketing.signals import SignalReviewRun, SignalWindow
+
+    async def _scenario():
+        now = datetime.now(UTC)
+        review = SignalReviewRun(
+            run_id="signal-review-run-1",
+            binding=MarketingPositionBinding(
+                project=ProjectRef(owner_user_id="owner-1", project_id="project-1"),
+                logical_account=LogicalAccountRef(owner_user_id="owner-1", project_id="project-1", logical_account_id="account-1"),
+                position_ref=PositionRef(position_id="position-1"),
+            ),
+            frame_artifact_id="frame-1",
+            window=SignalWindow(start=now - timedelta(hours=48), end=now, timezone="UTC"),
+            limitations=("signal_provider_not_configured",),
+        )
+        runner = AsyncMock(return_value=review)
+        bridge = SimpleNamespace(publish=AsyncMock())
+        app = SimpleNamespace(state=SimpleNamespace(marketing_signal_review_runner=runner, stream_bridge=bridge))
+        result = await run_marketing_review_for_app(
+            app,
+            binding_artifact_id="binding-1",
+            scheduled_run_metadata={"run_id": "run-1"},
+        )
+        assert result is review
+        bridge.publish.assert_awaited_once_with("run-1", "marketing_signal_review", review.model_dump(mode="json"))
+
+    asyncio.run(_scenario())
+
+
 # ---------------------------------------------------------------------------
 # build_run_config — context / configurable precedence (LangGraph >= 0.6.0)
 # ---------------------------------------------------------------------------

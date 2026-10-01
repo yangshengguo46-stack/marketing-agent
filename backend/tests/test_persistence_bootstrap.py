@@ -48,7 +48,7 @@ from deerflow.persistence.migrations._helpers import _normalize_default
 asyncio_test = pytest.mark.asyncio
 
 
-HEAD = "0017_account_launch_plan_unique"
+HEAD = "0018_scheduled_task_marketing_binding"
 BASELINE = "0001_baseline"
 
 

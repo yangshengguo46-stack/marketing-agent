@@ -8,7 +8,14 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 
+from deerflow.marketing.proactive import (
+    SCHEDULER_NON_INTERACTIVE_KEY,
+    SCHEDULER_PROVENANCE,
+    SCHEDULER_PROVENANCE_KEY,
+)
+from deerflow.marketing.signals import SignalReviewRun
 from deerflow.persistence.scheduled_task_runs import ActiveScheduledRunConflict
 from deerflow.runtime import ConflictError, RunRecord
 from deerflow.scheduler.schedules import next_run_at
@@ -29,6 +36,7 @@ class ScheduledTaskService:
         task_repo,
         task_run_repo,
         launch_run,
+        marketing_review_runner=None,
         poll_interval_seconds: int,
         lease_seconds: int,
         max_concurrent_runs: int,
@@ -36,6 +44,13 @@ class ScheduledTaskService:
         self._task_repo = task_repo
         self._task_run_repo = task_run_repo
         self._launch_run = launch_run
+        # Optional harness-side adapter.  The scheduler still starts every
+        # execution through ``launch_run``; when configured, this callback
+        # performs the bounded signal review after admission and returns the
+        # validated review object for the caller.  Keeping it optional avoids
+        # changing ordinary schedules or requiring a second executor in
+        # deployments that have not enabled marketing signals yet.
+        self._marketing_review_runner = marketing_review_runner
         self._poll_interval_seconds = poll_interval_seconds
         self._lease_seconds = lease_seconds
         self._max_concurrent_runs = max_concurrent_runs
@@ -105,6 +120,38 @@ class ScheduledTaskService:
         now: datetime,
         trigger: str,
     ) -> dict[str, Any]:
+        if task.get("marketing_binding_artifact_id") is not None:
+            if task.get("context_mode") != "reuse_thread" or not task.get("thread_id"):
+                error = "marketing signal review schedules require an existing bound thread"
+            elif self._marketing_review_runner is None:
+                error = "marketing signal review runtime is not configured"
+            else:
+                error = None
+        else:
+            error = None
+        if error is not None:
+            await self._task_repo.update_after_launch(
+                task["id"],
+                status=self._task_status_for_failure(task, trigger=trigger),
+                next_run_at=next_run_at(
+                    task["schedule_type"],
+                    task["schedule_spec"],
+                    task["timezone"],
+                    now=now,
+                ),
+                last_run_at=now,
+                last_run_id=None,
+                last_thread_id=task.get("thread_id"),
+                last_error=error,
+                increment_run_count=False,
+            )
+            return {
+                "outcome": "failed",
+                "task_run_id": None,
+                "run_id": None,
+                "thread_id": task.get("thread_id"),
+                "error": error,
+            }
         execution_thread_id = task.get("thread_id")
         if task.get("context_mode") == "fresh_thread_per_run" or execution_thread_id is None:
             execution_thread_id = str(uuid.uuid4())
@@ -193,6 +240,8 @@ class ScheduledTaskService:
         # None`, so a launch that succeeded but whose result-unpacking raised
         # still takes the retention path instead of the release-the-slot path.
         launch_succeeded = False
+        marketing_review = None
+        marketing_review_error: str | None = None
         try:
             launch_metadata = {
                 "scheduled_task_id": task["id"],
@@ -201,10 +250,19 @@ class ScheduledTaskService:
             }
             binding_artifact_id = task.get("marketing_binding_artifact_id")
             if binding_artifact_id is not None:
+                # These fields are server-derived from the claimed task row.
+                # They are intentionally absent for ordinary schedules so the
+                # existing scheduler contract remains byte-for-byte compatible
+                # for non-marketing tasks.
                 launch_metadata.update(
                     {
                         "marketing_binding_artifact_id": binding_artifact_id,
                         "scheduled_owner_user_id": task.get("user_id"),
+                        "owner_user_id": task.get("user_id"),
+                        "thread_id": execution_thread_id,
+                        SCHEDULER_PROVENANCE_KEY: SCHEDULER_PROVENANCE,
+                        SCHEDULER_NON_INTERACTIVE_KEY: True,
+                        "context": {"non_interactive": True},
                     }
                 )
             result = await self._launch_run(
@@ -217,6 +275,31 @@ class ScheduledTaskService:
             launch_succeeded = True
             launched_run_id = result["run_id"]
             launched_thread_id = result["thread_id"]
+            if binding_artifact_id is not None and self._marketing_review_runner is not None:
+                try:
+                    marketing_review = await self._marketing_review_runner(
+                        binding_artifact_id=binding_artifact_id,
+                        scheduled_run_metadata={
+                            **launch_metadata,
+                            "owner_user_id": str(task["user_id"]),
+                            "thread_id": launched_thread_id,
+                            "run_id": launched_run_id,
+                        },
+                    )
+                    if not isinstance(marketing_review, SignalReviewRun):
+                        marketing_review = SignalReviewRun.model_validate(marketing_review)
+                except (ValidationError, TypeError, ValueError) as exc:
+                    marketing_review_error = str(exc)
+                    logger.exception(
+                        "Marketing signal review returned an invalid result after scheduled run %s launched",
+                        launched_run_id,
+                    )
+                except Exception as exc:  # noqa: BLE001 - review failure must not orphan a live run
+                    marketing_review_error = str(exc)
+                    logger.exception(
+                        "Marketing signal review failed after scheduled run %s launched",
+                        launched_run_id,
+                    )
             next_at = next_run_at(
                 task["schedule_type"],
                 task["schedule_spec"],
@@ -240,19 +323,22 @@ class ScheduledTaskService:
                 last_run_at=now,
                 last_run_id=launched_run_id,
                 last_thread_id=launched_thread_id,
-                last_error=None,
+                last_error=marketing_review_error,
                 increment_run_count=True,
                 # Same race as the run-row write above: a fast-failing run's
                 # completion hook may have already finalized a `once` task.
                 protect_terminal=True,
             )
-            return {
+            launch_result = {
                 "outcome": "launched",
                 "task_run_id": task_run_id,
                 "run_id": launched_run_id,
                 "thread_id": launched_thread_id,
-                "error": None,
+                "error": marketing_review_error,
             }
+            if binding_artifact_id is not None:
+                launch_result["signal_review"] = marketing_review
+            return launch_result
         except Exception as exc:
             if not launch_succeeded and self._is_overlap_conflict(exc) and trigger == "scheduled" and task.get("overlap_policy", "skip") == "skip":
                 # Pre-launch overlap conflict (e.g. same-thread multitask): no
@@ -308,14 +394,11 @@ class ScheduledTaskService:
                         last_run_at=now,
                         last_run_id=launched_run_id,
                         last_thread_id=launched_thread_id,
-                        # The bookkeeping exception is an infrastructure-level
-                        # transient, not a run-level failure: the run launched
-                        # and is still in flight. Clear last_error like the
-                        # success path so the task list does not show an error
-                        # on a task whose run is actively running; the real
-                        # terminal outcome is written by handle_run_completion.
-                        # The transient itself is logged above.
-                        last_error=None,
+                        # Keep a durable review blocker when the post-launch
+                        # marketing callback failed.  A live run still owns the
+                        # active slot, while the task list must show that the
+                        # scheduled review did not complete successfully.
+                        last_error=marketing_review_error,
                         increment_run_count=True,
                         protect_terminal=True,
                     )
@@ -325,13 +408,16 @@ class ScheduledTaskService:
                         task["id"],
                         launched_run_id,
                     )
-                return {
+                launch_result = {
                     "outcome": "launched",
                     "task_run_id": task_run_id,
                     "run_id": launched_run_id,
                     "thread_id": launched_thread_id,
                     "error": str(exc),
                 }
+                if binding_artifact_id is not None:
+                    launch_result["signal_review"] = marketing_review
+                return launch_result
 
             # _launch_run itself failed (or a step before it did): no live run
             # was created, so it is safe to release the active slot.
