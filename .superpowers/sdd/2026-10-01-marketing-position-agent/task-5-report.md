@@ -17,6 +17,9 @@ Implemented and committed. The MarketingLoop now requires a validated `Marketing
 - `backend/packages/harness/deerflow/tools/tools.py`
 - `backend/tests/test_marketing_loop.py`
 - `backend/tests/test_marketing_loop_lineage.py`
+- `backend/app/gateway/services.py`
+- `backend/app/gateway/routers/threads.py`
+- `backend/tests/test_gateway_services.py`
 
 ## Implementation
 
