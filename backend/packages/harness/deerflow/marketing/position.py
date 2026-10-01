@@ -93,8 +93,8 @@ class MarketingBootstrapBrief(IncubationContract):
 
     @model_validator(mode="after")
     def validate_subject_lineage(self) -> MarketingBootstrapBrief:
-        if not set(self.subject_artifact_ids).issubset(self.binding.subject_artifact_ids):
-            raise ValueError("brief subject artifacts must belong to the marketing position binding")
+        if self.subject_artifact_ids != self.binding.subject_artifact_ids:
+            raise ValueError("brief subject artifacts must match the marketing position binding")
         return self
 
 
