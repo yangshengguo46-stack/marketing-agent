@@ -15,6 +15,8 @@ Follow-up lineage tightening: `fix: bind bootstrap subject references exactly` (
 Review fixes: rollback failed explicit persistence, reject forged position refs,
 and enforce source/HostProductProfile provenance in `c18e6192`.
 
+Exact self-profile parent tightening: `fix: require exact self profile lineage` (`5b76993f`).
+
 ## Files
 
 - `backend/packages/harness/deerflow/marketing/position.py`
