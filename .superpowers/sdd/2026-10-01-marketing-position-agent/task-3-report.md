@@ -13,7 +13,7 @@ Follow-up transactional guard: `fix: guard marketing proposal persistence` (`5e9
 Follow-up lineage tightening: `fix: bind bootstrap subject references exactly` (`a151415d`).
 
 Review fixes: rollback failed explicit persistence, reject forged position refs,
-and enforce source/HostProductProfile provenance in `63c1394e` follow-up changes.
+and enforce source/HostProductProfile provenance in `c18e6192`.
 
 ## Files
 
