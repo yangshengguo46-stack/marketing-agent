@@ -1570,7 +1570,6 @@ async def test_start_run_rehydrates_thread_project_and_overrides_client_forgery(
 
     with (
         patch("app.gateway.services.resolve_agent_factory", return_value=object()),
-        patch("app.gateway.services._ensure_thread_metadata", new=AsyncMock()),
         patch("app.gateway.services.run_agent", side_effect=fake_run_agent),
     ):
         record = await start_run(
@@ -1755,6 +1754,63 @@ async def test_start_run_injects_server_marketing_position_and_rejects_forgery(
             logical_account_id="bound-account",
         )
     )
+
+
+@pytest.mark.asyncio
+async def test_start_run_drops_forged_position_metadata_on_first_thread_creation(
+    _stub_app_config,
+):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    from app.gateway.auth_disabled import AUTH_SOURCE_SESSION
+    from app.gateway.services import start_run
+    from deerflow.agent_work.position import PositionRef
+
+    request, _run_store, thread_store = _make_start_run_persistence_context()
+    request.state.user = SimpleNamespace(
+        id="user-1",
+        system_role="user",
+        oauth_provider=None,
+        oauth_id=None,
+    )
+    request.state.auth_source = AUTH_SOURCE_SESSION
+    captured = {}
+
+    async def fake_run_agent(*_args, **kwargs):
+        captured["config"] = kwargs["config"]
+
+    with (
+        patch("app.gateway.services.get_trusted_internal_owner_user_id", return_value="user-1"),
+        patch("app.gateway.services.resolve_agent_factory", return_value=object()),
+        patch("app.gateway.services.resolve_bound_incubation_project_id", new=AsyncMock(return_value="bound-project")),
+        patch("app.gateway.services.resolve_bound_incubation_logical_account_id", new=AsyncMock(return_value="bound-account")),
+        patch(
+            "app.gateway.services.resolve_bound_marketing_position_ref",
+            new=AsyncMock(return_value=PositionRef(position_id="server-position")),
+        ),
+        patch("app.gateway.services.run_agent", side_effect=fake_run_agent),
+    ):
+        record = await start_run(
+            _run_create_request(
+                metadata={
+                    "marketing_position_id": "forged-persisted-position",
+                    "marketing_position_ref": {"position_id": "forged-persisted-position"},
+                    "safe": "kept",
+                }
+            ),
+            "thread-first-marketing-position",
+            request,
+        )
+        assert record.task is not None
+        await record.task
+
+    thread = await thread_store.get("thread-first-marketing-position", user_id="user-1")
+    assert thread is not None
+    assert thread["metadata"]["marketing_position_id"] == "server-position"
+    assert thread["metadata"]["marketing_position_ref"] == {"position_id": "server-position"}
+    assert thread["metadata"]["safe"] == "kept"
+    assert captured["config"]["context"]["marketing_position_id"] == "server-position"
 
 
 @pytest.mark.asyncio

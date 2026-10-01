@@ -16,6 +16,7 @@ from app.gateway.deps import (
     get_thread_store,
 )
 from app.gateway.internal_auth import INTERNAL_SYSTEM_ROLE, get_trusted_internal_owner_user_id
+from app.gateway.services import MARKETING_POSITION_ID_KEY, MARKETING_POSITION_REF_KEY
 from deerflow.community.mediakit import (
     MediaKitCloudApprovalRequest,
     MediaKitCommandError,
@@ -655,11 +656,14 @@ async def bind_thread_project(
     record = await get_incubation_ledger_repo(request).get_project(_project_ref(owner_user_id, body.project_id))
     if record is None:
         raise HTTPException(status_code=404, detail="Project not found")
+    same_project = bound_project_id == record.project.project_id
+    position_metadata = {key: metadata.get(key) if same_project else None for key in (MARKETING_POSITION_ID_KEY, MARKETING_POSITION_REF_KEY) if isinstance(metadata, dict) and key in metadata}
     await thread_store.update_metadata(
         thread_id,
         {
             INCUBATION_PROJECT_ID_KEY: record.project.project_id,
-            INCUBATION_LOGICAL_ACCOUNT_ID_KEY: (bound_logical_account_id if bound_project_id == record.project.project_id and isinstance(bound_logical_account_id, str) and bound_logical_account_id else None),
+            INCUBATION_LOGICAL_ACCOUNT_ID_KEY: (bound_logical_account_id if same_project and isinstance(bound_logical_account_id, str) and bound_logical_account_id else None),
+            **position_metadata,
         },
         touch=False,
         user_id=owner_user_id,
@@ -708,11 +712,15 @@ async def unbind_thread_project(
         thread_id=thread_id,
         owner_user_id=owner_user_id,
     )
+    thread = await thread_store.get(thread_id, user_id=owner_user_id)
+    metadata = thread.get("metadata") if thread is not None else None
+    position_metadata = {key: None for key in (MARKETING_POSITION_ID_KEY, MARKETING_POSITION_REF_KEY) if isinstance(metadata, dict) and key in metadata}
     await thread_store.update_metadata(
         thread_id,
         {
             INCUBATION_PROJECT_ID_KEY: None,
             INCUBATION_LOGICAL_ACCOUNT_ID_KEY: None,
+            **position_metadata,
         },
         touch=False,
         user_id=owner_user_id,
@@ -739,6 +747,7 @@ async def bind_thread_logical_account(
     thread = await thread_store.get(thread_id, user_id=owner_user_id)
     metadata = thread.get("metadata") if thread is not None else None
     bound_project_id = metadata.get(INCUBATION_PROJECT_ID_KEY) if isinstance(metadata, dict) else None
+    bound_logical_account_id = metadata.get(INCUBATION_LOGICAL_ACCOUNT_ID_KEY) if isinstance(metadata, dict) else None
     if isinstance(bound_project_id, str) and bound_project_id and bound_project_id != body.project_id:
         raise HTTPException(
             status_code=409,
@@ -758,11 +767,14 @@ async def bind_thread_logical_account(
     )
     if record is None:
         raise HTTPException(status_code=404, detail="Logical account not found")
+    same_account = bound_project_id == body.project_id and bound_logical_account_id == body.logical_account_id
+    position_metadata = {key: metadata.get(key) if same_account else None for key in (MARKETING_POSITION_ID_KEY, MARKETING_POSITION_REF_KEY) if isinstance(metadata, dict) and key in metadata}
     await thread_store.update_metadata(
         thread_id,
         {
             INCUBATION_PROJECT_ID_KEY: body.project_id,
             INCUBATION_LOGICAL_ACCOUNT_ID_KEY: body.logical_account_id,
+            **position_metadata,
         },
         touch=False,
         user_id=owner_user_id,
@@ -835,9 +847,15 @@ async def unbind_thread_logical_account(
         thread_id=thread_id,
         owner_user_id=owner_user_id,
     )
+    thread = await thread_store.get(thread_id, user_id=owner_user_id)
+    metadata = thread.get("metadata") if thread is not None else None
+    position_metadata = {key: None for key in (MARKETING_POSITION_ID_KEY, MARKETING_POSITION_REF_KEY) if isinstance(metadata, dict) and key in metadata}
     await thread_store.update_metadata(
         thread_id,
-        {INCUBATION_LOGICAL_ACCOUNT_ID_KEY: None},
+        {
+            INCUBATION_LOGICAL_ACCOUNT_ID_KEY: None,
+            **position_metadata,
+        },
         touch=False,
         user_id=owner_user_id,
     )

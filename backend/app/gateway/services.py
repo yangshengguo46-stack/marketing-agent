@@ -189,6 +189,21 @@ async def _ensure_thread_metadata(
         )
 
 
+def _sanitize_thread_metadata(
+    metadata: Mapping[str, Any] | None,
+    *,
+    marketing_position_ref: PositionRef | None,
+) -> dict[str, Any]:
+    """Drop client position selectors before admitting a new thread row."""
+    sanitized = dict(metadata or {})
+    sanitized.pop(MARKETING_POSITION_ID_KEY, None)
+    sanitized.pop(MARKETING_POSITION_REF_KEY, None)
+    if marketing_position_ref is not None:
+        sanitized[MARKETING_POSITION_ID_KEY] = marketing_position_ref.position_id
+        sanitized[MARKETING_POSITION_REF_KEY] = marketing_position_ref.model_dump(mode="json", exclude_none=True)
+    return sanitized
+
+
 async def _terminal_record_stream_missing(bridge: StreamBridge, record: RunRecord) -> bool:
     """True when a terminal run has no retained stream on bridges that can tell."""
     if not _run_is_terminal(record):
@@ -1499,11 +1514,15 @@ async def start_run(
                     thread_id=thread_id,
                     assistant_id=body.assistant_id,
                 )
+                thread_metadata = _sanitize_thread_metadata(
+                    body.metadata,
+                    marketing_position_ref=bound_marketing_position_ref,
+                )
                 record = await run_mgr.create_or_reject(
                     thread_id,
                     body.assistant_id,
                     on_disconnect=disconnect,
-                    metadata=body.metadata or {},
+                    metadata=thread_metadata,
                     # Persist a secret-redacted copy of the config: the run record is
                     # written to runs.kwargs_json and echoed by the run API, so a
                     # request-scoped secret (#3861) must not ride along. The live

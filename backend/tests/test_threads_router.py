@@ -1635,6 +1635,8 @@ def test_branch_thread_from_older_assistant_turn_creates_truncated_thread() -> N
                     "metadata": {
                         "incubation_project_id": "project-1",
                         "incubation_logical_account_id": "logical-account-1",
+                        "marketing_position_id": "position-1",
+                        "marketing_position_ref": {"position_id": "position-1"},
                     },
                 },
             )
@@ -1666,6 +1668,8 @@ def test_branch_thread_from_older_assistant_turn_creates_truncated_thread() -> N
     assert branch_record is not None
     assert branch_record.value["metadata"]["incubation_project_id"] == "project-1"
     assert branch_record.value["metadata"]["incubation_logical_account_id"] == "logical-account-1"
+    assert branch_record.value["metadata"]["marketing_position_id"] == "position-1"
+    assert branch_record.value["metadata"]["marketing_position_ref"] == {"position_id": "position-1"}
 
 
 def test_branch_thread_uses_materialized_history_and_overwrites_fresh_seed(monkeypatch) -> None:
