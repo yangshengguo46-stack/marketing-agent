@@ -20,7 +20,9 @@ Implemented and committed. The MarketingLoop now requires a validated `Marketing
 - `backend/tests/test_marketing_loop_lineage.py`
 - `backend/app/gateway/services.py`
 - `backend/app/gateway/routers/threads.py`
+- `backend/app/gateway/routers/incubation_projects.py`
 - `backend/tests/test_gateway_services.py`
+- `backend/tests/test_threads_router.py`
 
 ## Implementation
 
