@@ -113,11 +113,13 @@ async def _list_artifacts(
     *,
     artifact_type: str | None = None,
 ) -> list[ArtifactEnvelope]:
-    return await repository.list_artifacts(
+    # Subject evidence may belong to the project rather than one account.
+    # Keep those parents while excluding artifacts from every other scope.
+    artifacts = await repository.list_artifacts(
         runtime.binding.project,
-        logical_account=runtime.binding.logical_account,
         artifact_type=artifact_type,
     )
+    return [artifact for artifact in artifacts if artifact.project == runtime.binding.project and artifact.logical_account in {None, runtime.binding.logical_account}]
 
 
 def _matching_frame_artifact(

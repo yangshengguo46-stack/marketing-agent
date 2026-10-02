@@ -2887,6 +2887,7 @@ def test_marketing_review_runner_publishes_to_existing_run_stream():
     from deerflow.agent_work.position import PositionRef
     from deerflow.incubation.contracts import LogicalAccountRef, ProjectRef
     from deerflow.marketing.position import MarketingPositionBinding
+    from deerflow.marketing.proactive import MarketingScheduleBinding
     from deerflow.marketing.signals import SignalReviewRun, SignalWindow
 
     async def _scenario():
@@ -2904,8 +2905,14 @@ def test_marketing_review_runner_publishes_to_existing_run_stream():
         )
         runner = AsyncMock(return_value=review)
         bridge = SimpleNamespace(publish=AsyncMock())
-        thread_store = SimpleNamespace(update_metadata=AsyncMock())
-        app = SimpleNamespace(state=SimpleNamespace(marketing_signal_review_runner=runner, stream_bridge=bridge, thread_store=thread_store))
+        thread_store = SimpleNamespace(
+            get=AsyncMock(return_value={"metadata": {"incubation_project_id": "project-1", "incubation_logical_account_id": "account-1"}}),
+            update_metadata=AsyncMock(),
+        )
+        binding = MarketingScheduleBinding(binding_artifact_id="binding-1", owner_user_id="owner-1", project_id="project-1", logical_account_id="account-1", position_id="position-1", signal_scope=("training",))
+        binding_artifact = SimpleNamespace(artifact_id="binding-1", artifact_type="marketing_position_binding", project=review.binding.project, logical_account=review.binding.logical_account, payload=binding.model_dump(mode="json"))
+        ledger = SimpleNamespace(get_artifact=AsyncMock(return_value=binding_artifact))
+        app = SimpleNamespace(state=SimpleNamespace(marketing_signal_review_runner=runner, stream_bridge=bridge, thread_store=thread_store, incubation_ledger_repo=ledger))
         result = await run_marketing_review_for_app(
             app,
             binding_artifact_id="binding-1",

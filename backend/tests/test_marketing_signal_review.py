@@ -253,6 +253,37 @@ async def test_audience_from_another_subject_is_rejected() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("foreign_scope", ["account", "project", "owner"])
+async def test_subject_parent_from_another_scope_is_unavailable(foreign_scope) -> None:
+    repository = MemoryRepository()
+    project = PROJECT
+    logical_account = None
+    if foreign_scope == "account":
+        logical_account = ACCOUNT.model_copy(update={"logical_account_id": "account-2"})
+    elif foreign_scope == "project":
+        project = PROJECT.model_copy(update={"project_id": "project-2"})
+    else:
+        project = PROJECT.model_copy(update={"owner_user_id": "user-2"})
+    parent = ArtifactEnvelope.seal(
+        project=project,
+        logical_account=logical_account,
+        artifact_type="marketing_subject",
+        version=1,
+        payload={"business_facts": ["TikTok 直播机构"]},
+        created_at=datetime(2026, 10, 1, tzinfo=UTC),
+        source_thread_id="thread-1",
+        source_run_id="bootstrap",
+    )
+    repository.artifacts[parent.artifact_id] = parent
+    subject = _subject().model_copy(update={"basis_artifact_ids": (parent.artifact_id,)})
+    runtime = _runtime(repository)
+    runtime = MarketingPositionRuntime(binding=runtime.binding.model_copy(update={"subject_artifact_ids": (parent.artifact_id,)}), authority=AUTHORITY, repository=repository)
+    with pytest.raises(ValueError, match="subject parent artifact is unavailable"):
+        await review_marketing_signals(runtime=runtime, frame=_frame(), window=_window(), provider=Provider([_signal()]), subject=subject, audience=None, repository=repository)
+    assert repository.put_calls == 0
+
+
+@pytest.mark.asyncio
 async def test_existing_frame_payload_mismatch_is_rejected() -> None:
     repository = MemoryRepository()
     frame = _frame()

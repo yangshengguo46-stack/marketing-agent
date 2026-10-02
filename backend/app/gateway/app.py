@@ -69,7 +69,8 @@ _RETRIEVAL_WARM_SHUTDOWN_TIMEOUT_SECONDS = 1.0
 async def run_marketing_review_for_app(app: FastAPI, **kwargs):
     """Run and publish one server-owned scheduled marketing review."""
 
-    from deerflow.marketing.proactive import MARKETING_REVIEW_NOTIFICATION_KEY, run_scheduled_marketing_signal_review
+    from deerflow.incubation.contracts import INCUBATION_LOGICAL_ACCOUNT_ID_KEY, INCUBATION_PROJECT_ID_KEY
+    from deerflow.marketing.proactive import MARKETING_REVIEW_NOTIFICATION_KEY, load_marketing_schedule_binding, run_scheduled_marketing_signal_review
 
     configured_runner = getattr(app.state, "marketing_signal_review_runner", None)
     if configured_runner is not None:
@@ -88,23 +89,38 @@ async def run_marketing_review_for_app(app: FastAPI, **kwargs):
     thread_id = scheduled_metadata.get("thread_id")
     owner_user_id = scheduled_metadata.get("owner_user_id")
     thread_store = getattr(app.state, "thread_store", None)
-    if thread_store is not None and isinstance(thread_id, str) and isinstance(owner_user_id, str):
-        # The callback may run after the Lead stream has already emitted END.
-        # Persist a bounded, server-owned notification on the bound thread so
-        # clients can discover the review even when they missed the late SSE.
-        await thread_store.update_metadata(
-            thread_id,
-            {
-                MARKETING_REVIEW_NOTIFICATION_KEY: {
-                    "type": "marketing_signal_review",
-                    "scheduled_task_run_id": scheduled_metadata.get("scheduled_task_run_id"),
-                    "run_id": run_id,
-                    "review": review.model_dump(mode="json"),
-                }
-            },
-            touch=False,
-            user_id=owner_user_id,
-        )
+    artifact_repository = getattr(app.state, "incubation_ledger_repo", None)
+    if thread_store is None or artifact_repository is None or not isinstance(thread_id, str) or not thread_id.strip() or not isinstance(owner_user_id, str) or not owner_user_id.strip():
+        raise ValueError("marketing review thread scope cannot be validated")
+    # Thread bindings may change legally while the Lead is running. Resolve
+    # the owner-scoped artifact again immediately before either notification.
+    binding = await load_marketing_schedule_binding(
+        binding_artifact_id=kwargs["binding_artifact_id"],
+        owner_user_id=owner_user_id,
+        artifact_repository=artifact_repository,
+    )
+    thread = await thread_store.get(thread_id, user_id=owner_user_id)
+    if thread is None:
+        raise ValueError("marketing review thread is unavailable for the scheduled owner")
+    thread_metadata = thread.get("metadata") or {}
+    if thread_metadata.get(INCUBATION_PROJECT_ID_KEY) != binding.project_id or thread_metadata.get(INCUBATION_LOGICAL_ACCOUNT_ID_KEY) != binding.logical_account_id:
+        raise ValueError("marketing review thread project/account scope does not match binding")
+    # The callback may run after the Lead stream has already emitted END.
+    # Persist a bounded, server-owned notification on the bound thread so
+    # clients can discover the review even when they missed the late SSE.
+    await thread_store.update_metadata(
+        thread_id,
+        {
+            MARKETING_REVIEW_NOTIFICATION_KEY: {
+                "type": "marketing_signal_review",
+                "scheduled_task_run_id": scheduled_metadata.get("scheduled_task_run_id"),
+                "run_id": run_id,
+                "review": review.model_dump(mode="json"),
+            }
+        },
+        touch=False,
+        user_id=owner_user_id,
+    )
     stream_bridge = getattr(app.state, "stream_bridge", None)
     if run_id and stream_bridge is not None:
         await stream_bridge.publish(

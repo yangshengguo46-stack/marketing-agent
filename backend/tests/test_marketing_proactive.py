@@ -324,7 +324,8 @@ async def test_ledger_runtime_persists_blocked_review_receipt():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["injected", "ledger", "ledger_empty"])
-async def test_configured_ledger_runtime_reads_bound_scope_persists_topics_and_reuses_occurrence(source):
+@pytest.mark.parametrize("project_subject", [False, True])
+async def test_configured_ledger_runtime_reads_bound_scope_persists_topics_and_reuses_occurrence(source, project_subject):
     project = ProjectRef(owner_user_id="owner-1", project_id="project-1")
     account = LogicalAccountRef(owner_user_id="owner-1", project_id="project-1", logical_account_id="account-1")
     due = datetime(2026, 10, 1, 12, tzinfo=UTC)
@@ -340,11 +341,23 @@ async def test_configured_ledger_runtime_reads_bound_scope_persists_topics_and_r
         source_thread_id="thread-bound",
         source_run_id="bootstrap",
     )
+    subject_artifact = ArtifactEnvelope.seal(
+        project=project,
+        logical_account=None if project_subject else account,
+        artifact_type="marketing_subject",
+        version=1,
+        payload={"business_facts": ["Creator training"]},
+        parents=(),
+        created_at=due,
+        source_thread_id="thread-bound",
+        source_run_id="bootstrap",
+    )
     subject = MarketingSubjectSnapshot(
         subject_kind="user_business",
         subject_expression="Creator training",
         source_user_request="We offer creator training",
         business_facts=("Creator training",),
+        basis_artifact_ids=(subject_artifact.artifact_id,),
     )
     route = AccountAudienceRouteDraft(
         option_id="creators",
@@ -378,7 +391,7 @@ async def test_configured_ledger_runtime_reads_bound_scope_persists_topics_and_r
         artifact_type="account_audience_decision",
         version=1,
         payload=audience.model_dump(mode="json"),
-        parents=(),
+        parents=(subject_artifact.to_parent_ref(),),
         created_at=due,
         source_thread_id="thread-bound",
         source_run_id="bootstrap",
@@ -386,7 +399,7 @@ async def test_configured_ledger_runtime_reads_bound_scope_persists_topics_and_r
 
     class Ledger:
         def __init__(self):
-            self.artifacts = {item.artifact_id: item for item in (binding_artifact, audience_artifact)}
+            self.artifacts = {item.artifact_id: item for item in (binding_artifact, subject_artifact, audience_artifact)}
             self.writes = []
 
         async def get_artifact(self, artifact_id, *, owner_user_id):
@@ -394,7 +407,7 @@ async def test_configured_ledger_runtime_reads_bound_scope_persists_topics_and_r
             return item if item and item.project.owner_user_id == owner_user_id else None
 
         async def list_artifacts(self, project, *, logical_account=None, artifact_type=None):
-            return [item for item in self.artifacts.values() if item.project == project and item.logical_account == logical_account and (artifact_type is None or item.artifact_type == artifact_type)]
+            return [item for item in self.artifacts.values() if item.project == project and (logical_account is None or item.logical_account == logical_account) and (artifact_type is None or item.artifact_type == artifact_type)]
 
         async def put_artifact(self, artifact):
             self.writes.append(artifact)
@@ -482,6 +495,8 @@ async def test_configured_ledger_runtime_reads_bound_scope_persists_topics_and_r
         assert review.topic_proposals[0].content_audience == "new creators"
         assert {item.artifact_type for item in ledger.writes} >= {"topic_proposal", "signal_review_run"}
     receipt = next(item for item in ledger.writes if item.artifact_type == "signal_review_run")
+    frame = next(item for item in ledger.writes if item.artifact_type == "interpretation_frame")
+    assert {parent.artifact_id for parent in frame.parents} == {subject_artifact.artifact_id, audience_artifact.artifact_id}
     assert receipt.payload == review.model_dump(mode="json")
     write_count = len(ledger.writes)
     # A recreated runtime and new attempt must reuse the durable occurrence.
@@ -494,6 +509,57 @@ async def test_configured_ledger_runtime_reads_bound_scope_persists_topics_and_r
     assert len(provider.calls) == (1 if source == "injected" else 0)
     assert len(ledger.writes) == write_count
     assert next(item.artifact_id for item in ledger.writes if item.artifact_type == "signal_review_run") == receipt.artifact_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed_scope", ["other_account", "other_project", "unbound", "other_owner", "deleted"])
+async def test_app_review_rechecks_thread_scope_after_review_before_notification(changed_scope):
+    from app.gateway.app import run_marketing_review_for_app
+
+    binding = _binding()
+    artifact = SimpleNamespace(
+        artifact_id=binding.binding_artifact_id,
+        artifact_type="marketing_position_binding",
+        project=ProjectRef(owner_user_id="owner-1", project_id="project-1"),
+        logical_account=LogicalAccountRef(owner_user_id="owner-1", project_id="project-1", logical_account_id="account-1"),
+        payload=binding.model_dump(mode="json"),
+    )
+    thread_store = MemoryThreadMetaStore(InMemoryStore())
+    original_scope = {"incubation_project_id": "project-1", "incubation_logical_account_id": "account-1"}
+    await thread_store.create("thread-bound", user_id="owner-1", metadata=original_scope)
+    review = SignalReviewRun(
+        run_id="signal-review-1",
+        binding=MarketingPositionBinding(project=artifact.project, logical_account=artifact.logical_account, position_ref=PositionRef(position_id="position-1")),
+        frame_artifact_id="frame-1",
+        window=SignalWindow(start=datetime(2026, 9, 29, tzinfo=UTC), end=datetime(2026, 10, 1, tzinfo=UTC), timezone="UTC"),
+        limitations=("no_signals",),
+    )
+
+    async def review_then_rebind(**kwargs):
+        if changed_scope == "deleted":
+            await thread_store.delete("thread-bound", user_id="owner-1")
+        elif changed_scope == "other_owner":
+            await thread_store.create("thread-bound", user_id="owner-2", metadata=original_scope)
+        else:
+            changes = {
+                "other_account": {"incubation_logical_account_id": "account-2"},
+                "other_project": {"incubation_project_id": "project-2"},
+                "unbound": {"incubation_project_id": None, "incubation_logical_account_id": None},
+            }
+            await thread_store.update_metadata("thread-bound", changes[changed_scope], user_id="owner-1")
+        return review
+
+    bridge = SimpleNamespace(publish=AsyncMock())
+    app = SimpleNamespace(state=SimpleNamespace(marketing_signal_review_runner=review_then_rebind, stream_bridge=bridge, thread_store=thread_store, incubation_ledger_repo=_ArtifactRepository(artifact)))
+    with pytest.raises(ValueError, match="[Tt]hread"):
+        await run_marketing_review_for_app(
+            app,
+            binding_artifact_id="binding-1",
+            scheduled_run_metadata={"run_id": "run-1", "thread_id": "thread-bound", "owner_user_id": "owner-1"},
+        )
+    thread = await thread_store.get("thread-bound", user_id=None)
+    assert thread is None or "deerflow_marketing_signal_review" not in thread["metadata"]
+    bridge.publish.assert_not_awaited()
 
 
 @pytest.mark.asyncio
