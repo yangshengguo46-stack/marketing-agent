@@ -161,8 +161,14 @@ class _CreativeContext:
 
     def creative_parent(self, artifact_id: str, artifact_type: str) -> ArtifactEnvelope:
         artifact = self.resolve(artifact_id, artifact_type)
-        if artifact.payload.get("binding") != self.runtime.binding.model_dump(mode="json"):
+        historical = MarketingPositionBinding.model_validate(artifact.payload.get("binding"))
+        current = self.runtime.binding
+        if (historical.project, historical.logical_account, historical.position_ref) != (current.project, current.logical_account, current.position_ref):
             raise ValueError("creative parent binding does not match runtime")
+        for field in ("audience_artifact_id", "direction_artifact_id"):
+            original = getattr(historical, field)
+            if original is not None and original != getattr(current, field):
+                raise ValueError("creative context replacement requires an explicit candidate revision")
         original_frame = self.resolve(artifact.payload.get("frame_artifact_id", ""), "interpretation_frame")
         frame = InterpretationFrame.model_validate(original_frame.payload)
         if original_frame.version != frame.revision:
@@ -170,7 +176,11 @@ class _CreativeContext:
         if frame.position_ref != self.runtime.binding.position_ref:
             raise ValueError("creative parent frame position does not match binding")
         parents = {p.artifact_id for p in artifact.parents}
-        required = {p.artifact_id for p in self.required}
+        required = set(historical.subject_artifact_ids)
+        for parent_id, kind in ((historical.audience_artifact_id, "account_audience_decision"), (historical.direction_artifact_id, "account_direction_version")):
+            if parent_id is not None:
+                self.resolve(parent_id, kind)
+                required.add(parent_id)
         if original_frame.artifact_id not in parents or not required.issubset(parents):
             raise ValueError("creative parent is missing bound lineage")
         if not required.issubset({p.artifact_id for p in original_frame.parents}):

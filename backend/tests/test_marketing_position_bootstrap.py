@@ -42,6 +42,19 @@ class MemoryRepository:
         self.artifacts: dict[str, ArtifactEnvelope] = {}
         self.fail_after_proposal_write = False
 
+    async def commit_bootstrap(self, *, projects, accounts, artifacts):
+        before = (self.projects.copy(), self.accounts.copy(), self.artifacts.copy())
+        try:
+            for project, name in projects.items():
+                await self.create_project(project, display_name=name)
+            for account, name in accounts.items():
+                await self.create_logical_account(account, display_name=name)
+            for artifact in artifacts:
+                await self.put_artifact(artifact)
+        except Exception:
+            self.projects, self.accounts, self.artifacts = before
+            raise
+
     async def get_project(self, project):
         return object() if project in self.projects else None
 

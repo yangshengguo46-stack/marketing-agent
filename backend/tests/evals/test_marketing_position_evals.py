@@ -277,9 +277,26 @@ async def test_native_three_case_journey(ledger, monkeypatch, case, record_prope
     subject = MarketingSubjectSnapshot.model_validate(reading["subject"])
     assert subject.subject_kind == case.subject_kind
     assert subject.source_user_request == case.user_text
-    # Explicit save remains a proposal, never automatic confirmation. Repeat
-    # the original subject because the save tool verifies the latest raw text.
-    journey.user(case.user_text + " 请保存当前账号方向候选。")
+    # Optional creative branch stays bounded; cold reader is an actual native model seam.
+    exploration = await journey.call(
+        module.explore_marketing_creative_tool,
+        routes=[{"route_id": "scene", "question": "如何表现陌生感？"}, {"route_id": "explain", "question": "是否直接解释？"}],
+        candidates=[
+            {"candidate_id": "scene", "route_id": "scene", "title": "三秒", "sample": PROSE, "core": "陌生人需要语境", "rationale": "PRIVATE AUTHOR RATIONALE"},
+            {"candidate_id": "explain", "route_id": "explain", "title": "一句说明", "sample": "先说清你能帮谁。", "core": "说明业务", "rationale": "第二条独立候选"},
+        ],
+        budget=2,
+    )
+    candidate_id = exploration["candidate_artifact_ids"][0]
+    candidate = await journey.get(candidate_id)
+    # Content-address sorting may differ from author input order.
+    if candidate.payload["candidate"]["candidate_id"] != "scene":
+        candidate_id = exploration["candidate_artifact_ids"][1]
+    assert (await journey.get(candidate_id)).payload["binding"]["audience_artifact_id"] is None
+    audience = await journey.audience(subject)
+    read_after_audience = await journey.call(module.read_marketing_work_tool)
+    assert read_after_audience["subject"]["source_user_request"] == case.user_text
+    journey.user("请保存当前账号方向候选。")
     saved = await journey.call(
         bootstrap_marketing_position_tool,
         subject_kind=case.subject_kind,
@@ -316,7 +333,9 @@ async def test_native_three_case_journey(ledger, monkeypatch, case, record_prope
     assert direction.payload["confirmation_user_text"] == journey.messages[-3].content
     assert proposal.artifact_id in {p.artifact_id for p in direction.parents}
 
-    await journey.audience(subject)
+    assert audience.decision_artifact.artifact_id in {p.artifact_id for p in proposal.parents}
+    assert proposal.payload["source_user_text"] == case.user_text
+    assert "audience" not in proposal.payload["unknowns"]
     await journey.call(module.record_marketing_signals_tool, signals=signals())
     reviewed = await journey.call(module.review_marketing_signals_tool, window=WINDOW, signal_scope=["culture"], judgments=judgments())
     assert len(reviewed["topic_proposal_receipts"]) == 1
@@ -328,21 +347,6 @@ async def test_native_three_case_journey(ledger, monkeypatch, case, record_prope
     assert replay["artifact_id"] == reviewed["artifact_id"]
     assert before == {a.artifact_id for a in await journey.rows()}
 
-    # Optional creative branch stays bounded; cold reader is an actual native model seam.
-    exploration = await journey.call(
-        module.explore_marketing_creative_tool,
-        routes=[{"route_id": "scene", "question": "如何表现陌生感？"}, {"route_id": "explain", "question": "是否直接解释？"}],
-        candidates=[
-            {"candidate_id": "scene", "route_id": "scene", "title": "三秒", "sample": PROSE, "core": "陌生人需要语境", "rationale": "PRIVATE AUTHOR RATIONALE"},
-            {"candidate_id": "explain", "route_id": "explain", "title": "一句说明", "sample": "先说清你能帮谁。", "core": "说明业务", "rationale": "第二条独立候选"},
-        ],
-        budget=2,
-    )
-    candidate_id = exploration["candidate_artifact_ids"][0]
-    candidate = await journey.get(candidate_id)
-    # Content-address sorting may differ from author input order.
-    if candidate.payload["candidate"]["candidate_id"] != "scene":
-        candidate_id = exploration["candidate_artifact_ids"][1]
     reader_inputs = []
 
     class Reader:
@@ -378,6 +382,8 @@ async def test_native_three_case_journey(ledger, monkeypatch, case, record_prope
         revised_sample=REVISED,
         change_log=["增加最后一句说明"],
     )
+
+    assert {candidate_id, audience.decision_artifact.artifact_id, direction.artifact_id} <= {p.artifact_id for p in (await journey.get(developed["artifact_id"])).parents}
 
     # Read native receipts again so the actual visible display has a successful origin.
     receipt = reviewed["topic_proposal_receipts"][0]

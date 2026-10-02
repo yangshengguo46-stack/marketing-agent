@@ -317,6 +317,7 @@ async def test_self_bootstrap_continues_into_creative_with_host_profile(work_set
     module, repo, runtime = work_setup
     repo.artifacts.clear()
     monkeypatch.setattr(import_module("deerflow.tools.builtins.marketing_position_tool"), "get_incubation_repository", lambda: repo)
+    runtime.state["messages"].append(AIMessage(content="", tool_calls=[{"id": runtime.tool_call_id, "name": "bootstrap_marketing_position", "args": {"subject_kind": "agent_self"}}]))
     bootstrap = await bootstrap_marketing_position_tool.ainvoke({"runtime": runtime, "subject_kind": "agent_self", "objective": "为这个产品写一段自我介绍"})
     runtime.state["messages"].extend(bootstrap.update["messages"])
     await module.explore_marketing_creative_tool.ainvoke(

@@ -476,25 +476,13 @@ The `task` tool waits for the subagent and returns its result directly; no polli
 
 MARKETING_POSITION_RUNTIME_RULES = """
 <marketing_work>
-For marketing work, identify the work frame: subject, audience, requested outcome,
-expected artifact and authority. Account-start yields a provisional direction
-proposal, not an onboarding chain; bootstrap facts return to you for useful judgment.
-Self-marketing resolves through HostProductProfile. Keep unknowns explicit.
-Use read_marketing_work to inspect server-bound facts and evidence. Signal reviews
-are bounded by window and scope: submit evidence-bound relevance judgments,
-including supported indirect connections, never infer relevance from keywords alone.
-Creative exploration, independent cold reading, comparison and local edits are optional.
-Author actual prose and qualitative review for run_marketing_loop; a numeric score
-is not audience or performance evidence. Only the existing approval tools may confirm
-an exact proposal from the latest real user message; historic approval is not reusable.
-Show topic titles naturally; users can adopt a uniquely displayed title or this-one
-without copying artifact IDs. Keep native proposal receipts for server validation.
-An explicit one-off writing request with a selected audience needs no direction/map
-approval. Record real user reactions to delivered work with record_marketing_feedback;
-its original user feedback is separate from your qualitative review.
-Scheduled/proactive work may propose topics or blockers, never confirm, publish,
-message or spend. Its baseline receipt is a lexical observation; a Lead refinement
-is a separate evidence-linked judgment. No content map or permanent team is required.
+Use read_marketing_work for server-bound subject, audience and evidence; bootstrap
+returns provisional facts to you for judgment; self-marketing uses HostProductProfile.
+Exploration and content maps are
+optional. Submit authored prose and qualitative review through run_marketing_loop.
+Only existing approval tools may confirm exact proposals from the current real
+user; historic approval is not reusable. Scheduled work may propose topics or
+blockers, never confirm, publish, message or spend. Tool contracts own details.
 </marketing_work>
 """
 

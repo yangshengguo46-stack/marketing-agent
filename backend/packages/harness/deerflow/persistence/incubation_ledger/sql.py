@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
 from sqlalchemy import delete, select, update
@@ -88,6 +89,38 @@ class IncubationLedgerRepository:
 
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._sf = session_factory
+
+    async def commit_bootstrap(self, *, projects, accounts, artifacts) -> None:
+        """Commit a privately prepared bootstrap in one native transaction.
+
+        No provisional rows become visible, and rollback never deletes shared
+        rows. Existing scope metadata is validated again inside the transaction.
+        A racing conflict aborts the whole batch rather than partially replaying.
+        """
+        async with self._sf() as session:
+
+            class BatchSession:
+                def __getattr__(self, name):
+                    return getattr(session, name)
+
+                async def commit(self):
+                    await session.flush()
+
+                async def rollback(self):
+                    raise ArtifactConflictError("bootstrap transaction conflicted; retry the whole operation")
+
+            @asynccontextmanager
+            async def batch_session():
+                yield BatchSession()
+
+            batch = IncubationLedgerRepository(batch_session)
+            async with session.begin():
+                for project, name in projects.items():
+                    await batch.create_project(project, display_name=name)
+                for account, name in accounts.items():
+                    await batch.create_logical_account(account, display_name=name)
+                for artifact in artifacts:
+                    await batch.put_artifact(artifact)
 
     async def create_project(self, project: ProjectRef, *, display_name: str) -> ProjectRecord:
         normalized_name = display_name.strip()

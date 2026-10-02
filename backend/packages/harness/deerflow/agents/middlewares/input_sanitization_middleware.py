@@ -78,6 +78,7 @@ _BLOCKED_TAG_NAMES: frozenset[str] = frozenset(
         "agent_kernel",
         "work_ownership",
         "marketing_charter",
+        "marketing_work",
         "clarification_system",
         "critical_reminders",
         "response_style",

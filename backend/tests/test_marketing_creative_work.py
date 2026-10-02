@@ -402,3 +402,43 @@ async def test_input_model_copies_are_revalidated_before_persistence(case):
     with pytest.raises(ValueError):
         await explore(runtime, frame, routes=routes, candidates=candidates)
     assert repository.put_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_early_candidate_survives_new_audience_and_direction():
+    repository, runtime, frame, subject = setup()
+    result = await explore(runtime, frame)
+    candidate_id = result.candidate_artifact_ids[0]
+    audience = seal("account_audience_decision", {"selected": "audience"})
+    direction = seal("account_direction_version", {"selected": "direction"})
+    repository.artifacts.update({a.artifact_id: a for a in (audience, direction)})
+    current = MarketingPositionRuntime(binding=runtime.binding.model_copy(update={"audience_artifact_id": audience.artifact_id, "direction_artifact_id": direction.artifact_id}), authority=runtime.authority, repository=repository)
+    frame = build_interpretation_frame(
+        source_message_ref="later-user", speech_act=SpeechAct.REVISE, run_mode=RunMode.INTERACTIVE, position_ref=POSITION, desired_outcome="develop early sample", expected_artifact=ExpectedArtifact.ANSWER, authorization=AUTHORITY
+    )
+    revised = await develop_creative_work(
+        runtime=current,
+        frame=frame,
+        candidate_artifact_id=candidate_id,
+        instruction=EditInstruction(source_candidate_id="one", preserve_core="以具体问题建立理解", defect_to_fix="开头抽象", requested_change="加入动作"),
+        core_preserved="以具体问题建立理解",
+        revised_sample="  先停下来回应新主播的问题。\n",
+        change_log=("加入动作",),
+    )
+    assert {candidate_id, subject.artifact_id, audience.artifact_id, direction.artifact_id} <= {p.artifact_id for p in revised.parents}
+    assert repository.artifacts[candidate_id].payload["binding"] == runtime.binding.model_dump(mode="json")
+
+
+@pytest.mark.asyncio
+async def test_replacing_confirmed_creative_context_requires_explicit_revision():
+    repository, runtime, frame, _ = setup()
+    audience = seal("account_audience_decision", {"selected": "engineers"})
+    repository.artifacts[audience.artifact_id] = audience
+    original = MarketingPositionRuntime(binding=runtime.binding.model_copy(update={"audience_artifact_id": audience.artifact_id}), authority=runtime.authority, repository=repository)
+    result = await explore(original, frame)
+    replacement = seal("account_audience_decision", {"selected": "children"})
+    repository.artifacts[replacement.artifact_id] = replacement
+    changed = MarketingPositionRuntime(binding=original.binding.model_copy(update={"audience_artifact_id": replacement.artifact_id}), authority=runtime.authority, repository=repository)
+    later = build_interpretation_frame(source_message_ref="later", speech_act=SpeechAct.REVISE, run_mode=RunMode.INTERACTIVE, position_ref=POSITION, desired_outcome="edit", expected_artifact=ExpectedArtifact.ANSWER, authorization=AUTHORITY)
+    with pytest.raises(ValueError, match="revision"):
+        await compare_creative(runtime=changed, frame=later, candidate_artifact_ids=result.candidate_artifact_ids, professional_notes="same candidate")

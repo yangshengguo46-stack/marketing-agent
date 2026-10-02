@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
 
 from deerflow.agent_work.authority import RoleAuthority
@@ -33,7 +33,7 @@ from deerflow.marketing.position import MarketingPositionBinding, MarketingPosit
 from deerflow.marketing.proactive import load_marketing_schedule_binding
 from deerflow.marketing.signals import LedgerSignalProvider, SignalEvidence, SignalRelevanceJudgment, SignalWindow
 from deerflow.tools.builtins.incubation_tool_support import create_content_intelligence_model, get_incubation_repository, runtime_context_text
-from deerflow.tools.builtins.marketing_position_tool import _latest_real_user_text, _position_ref, _scope, _user_subject
+from deerflow.tools.builtins.marketing_position_tool import _latest_real_user_text, _position_ref, _scope, _user_subject, verified_bootstrap_subject
 from deerflow.tools.builtins.marketing_work_support import topic_receipt
 from deerflow.tools.types import Runtime
 
@@ -125,29 +125,19 @@ async def resolve_marketing_work(
                 raise ValueError("marketing work needs verified user subject facts")
             subject = _user_subject(source_user_text=text, subject_expression=None, business_facts=None, capabilities=None, resources=None, constraints=None, goals=None)
             profile = None
-            # A successful native bootstrap result can carry provisional self
-            # identity across tool calls. Rebuild facts from the server profile.
-            for message in reversed(runtime.state.get("messages", ())):
-                if not isinstance(message, ToolMessage) or message.name != "bootstrap_marketing_position":
-                    continue
-                try:
-                    brief = json.loads(message.content)
-                    bootstrap_binding = MarketingPositionBinding.model_validate(brief["binding"])
-                    if bootstrap_binding.project != project or bootstrap_binding.logical_account != account:
-                        continue
-                    if brief.get("subject_kind") == "agent_self":
-                        profile = seal_host_product_profile(
-                            project=project,
-                            logical_account=account,
-                            profile=current_host_product_profile(),
-                            created_at=datetime.now(UTC),
-                            source_thread_id=runtime_context_text(runtime, "thread_id"),
-                            source_run_id=runtime_context_text(runtime, "run_id"),
-                        )
-                        subject = build_agent_self_subject(user_request=brief["source_user_text"], profile_artifact=profile)
-                    break
-                except (ValueError, TypeError, KeyError):
-                    continue
+            prior = verified_bootstrap_subject(runtime, project, account)
+            if prior is not None:
+                subject = prior
+                if prior.subject_kind == "agent_self":
+                    profile = seal_host_product_profile(
+                        project=project,
+                        logical_account=account,
+                        profile=current_host_product_profile(),
+                        created_at=datetime.now(UTC),
+                        source_thread_id=runtime_context_text(runtime, "thread_id"),
+                        source_run_id=runtime_context_text(runtime, "run_id"),
+                    )
+                    subject = build_agent_self_subject(user_request=prior.source_user_request, profile_artifact=profile)
             subject_ids = ()
             if persist_subject or speech_act is not SpeechAct.SIGNAL_REVIEW:
                 await _scope(runtime=runtime, repository=repository, source_user_text=text, create=True)
