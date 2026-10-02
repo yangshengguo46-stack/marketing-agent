@@ -196,3 +196,15 @@ provisional 状态，`approval_required` 读取 TopicProposal 的 `requires_user
 后续需另行授权真实模型调用：全新账号/会话原样输入三例及未参与开发案例，保存完整模型可见上下文、
 原生轨迹、工件、Token/耗时；独立评阅与实际用户分别评价事实、方向、样本和采用。
 模型评价不等于用户反馈，一次样本不能晋级为生产质量结论。
+
+### RoleOS 员工身份绑定
+
+Marketing 原生 Lead 可以接收一个由已认证内部启动器提供的 `RoleOSBinding`。绑定固定
+`company_id=roleos`、`department_id=marketing`、`source_role=marketing`、`member_id=marketing`、
+`native_owner_id=roleos:marketing` 和 `assistant_id=lead_agent`，同时锁定本次运行的 `thread_id`
+与 `source_revision`。Gateway 只接受 `start_run(..., roleos_binding=...)` 这一内部入口；普通客户端的
+`context`、`configurable` 和 metadata 中同名字段会被清除。绑定只写入 `runtime.context`，不进入
+PositionRef、项目/账号台账或可持久化 configurable 状态。
+
+绑定对 PositionRef 的映射只补充 `department_id=marketing`，保留已有 position、project、logical account
+和 owner 语义。RoleOS 与 Marketing 的真实 peer gate 仍待后续隔离验收，本批次不宣称跨项目协作已上线。

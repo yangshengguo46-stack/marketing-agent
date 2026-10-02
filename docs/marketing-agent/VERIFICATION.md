@@ -127,3 +127,12 @@ tests/test_user_profile_tool.py::test_profile_tool_is_a_lead_capability_with_a_n
 
 下一阶段应在实际配置可用后，对三种业务和未参与开发的案例试跑真实模型，保存上下文、工具轨迹、
 作品、用户修改量、成本和采用反馈，检验“首轮小改可用”的目标。当前结果不能作为“已经八十分”的证据。
+
+### RoleOS 身份同步验收边界
+
+Marketing 的 `RoleOSBinding` 已在原生 Gateway 做窄边界验收：内部启动器可提交固定 Marketing
+employee identity，绑定锁定 thread、assistant 和 source revision，并以 server-owned 值注入
+`runtime.context`；普通客户端或 config 输入中的同名字段会被剥离；公司、成员、线程或 assistant
+不匹配会拒绝。该绑定与 `PositionRef` 分离，只映射部门字段，不改变原有 position/account 语义。
+Marketing ↔ Guild 的真实 peer gate、真实 run receipt、成果交付与重启接续仍待后续隔离验收，
+因此本批次不构成跨项目协作上线证明。

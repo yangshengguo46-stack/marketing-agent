@@ -42,6 +42,11 @@ from deerflow.incubation.contracts import (
     INCUBATION_LOGICAL_ACCOUNT_ID_KEY,
     LogicalAccountRef,
 )
+from deerflow.marketing.roleos_binding import (
+    ROLEOS_BINDING_CONTEXT_KEY,
+    RoleOSBinding,
+    inject_roleos_binding_context,
+)
 from deerflow.runtime import (
     END_SENTINEL,
     HEARTBEAT_SENTINEL,
@@ -393,6 +398,14 @@ def strip_internal_context_keys(config: dict[str, Any]) -> None:
         if isinstance(value, dict):
             for key in _CONTEXT_INTERNAL_CALLER_KEYS:
                 value.pop(key, None)
+            # RoleOS identity is accepted only through the explicit
+            # server-side launch argument.  A client cannot smuggle it in
+            # through either free-form config container.
+            value.pop(ROLEOS_BINDING_CONTEXT_KEY, None)
+    config.pop(ROLEOS_BINDING_CONTEXT_KEY, None)
+    metadata = config.get("metadata")
+    if isinstance(metadata, dict):
+        metadata.pop(ROLEOS_BINDING_CONTEXT_KEY, None)
 
 
 def merge_run_context_overrides(config: dict[str, Any], context: Mapping[str, Any] | None, *, internal: bool = False) -> None:
@@ -1310,6 +1323,8 @@ async def start_run(
     body: RunCreateRequest,
     thread_id: str,
     request: Request,
+    *,
+    roleos_binding: RoleOSBinding | Mapping[str, Any] | None = None,
 ) -> RunRecord:
     """Create a RunRecord and launch the background agent task.
 
@@ -1359,6 +1374,19 @@ async def start_run(
             )
 
     owner_user_id = get_trusted_internal_owner_user_id(request)
+    is_internal_caller = getattr(getattr(request, "state", None), "auth_source", None) == AUTH_SOURCE_INTERNAL
+    if roleos_binding is not None and not is_internal_caller:
+        raise HTTPException(status_code=403, detail="RoleOS binding requires authenticated internal launch")
+    trusted_roleos_binding: RoleOSBinding | None = None
+    if roleos_binding is not None:
+        try:
+            trusted_roleos_binding = RoleOSBinding.from_value(roleos_binding)
+            trusted_roleos_binding.validate_marketing_identity(
+                thread_id=thread_id,
+                assistant_id=body.assistant_id,
+            )
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail="RoleOS Marketing binding is invalid or mismatched") from exc
     # Stateless run endpoints carry thread_id in the request *body*, so the
     # @require_permission(owner_check=True) decorator -- which resolves ownership
     # from the path param -- cannot protect them. Enforce thread ownership here,
@@ -1385,7 +1413,6 @@ async def start_run(
     owner_context_token = set_current_user(SimpleNamespace(id=owner_user_id)) if owner_user_id else None
     try:
         agent_factory = resolve_agent_factory(body.assistant_id)
-        is_internal_caller = getattr(getattr(request, "state", None), "auth_source", None) == AUTH_SOURCE_INTERNAL
         command = getattr(body, "command", None)
         if command and command.get("resume") is not None:
             graph_input = Command(resume=command["resume"])
@@ -1440,6 +1467,10 @@ async def start_run(
             bound_logical_account_id,
         )
         inject_bound_marketing_position_context(config, bound_marketing_position_ref)
+        # RoleOS identity is a server-owned runtime value and must remain out
+        # of configurable/checkpointed state.  This runs after all caller
+        # merges and native Marketing position binding.
+        inject_roleos_binding_context(config, trusted_roleos_binding)
 
         async def run_after_metadata(record: RunRecord) -> None:
             metadata_task = asyncio.create_task(
@@ -1572,6 +1603,7 @@ async def launch_scheduled_thread_run(
     app: Any | None = None,
     owner_user_id: str | None = None,
     metadata: dict[str, Any] | None = None,
+    roleos_binding: RoleOSBinding | Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     if request is None:
         if app is None:
@@ -1650,7 +1682,10 @@ async def launch_scheduled_thread_run(
         if_not_exists="create",
         feedback_keys=None,
     )
-    record = await start_run(body, thread_id, request)
+    if roleos_binding is None:
+        record = await start_run(body, thread_id, request)
+    else:
+        record = await start_run(body, thread_id, request, roleos_binding=roleos_binding)
     return {"run_id": record.run_id, "thread_id": record.thread_id}
 
 
