@@ -59,9 +59,11 @@ DeerFlow 的同一个 Lead 负责理解用户、做营销判断、选择工具�
 时间窗优先用来源发布时间，旧记录回退观察时间；新记录缺少来源时间会记限制，不能无条件称最近热点。
 低可信度、无关、过期、无材料不能提升成可推荐选题。间接类比允许，但必须绑定具体信号和精确引文。
 
-已配置的 `web_search` / `web_fetch` 可为原生 Lead 补材料，再经 `record_marketing_signals` 保存。
-没有搜索时返回 `stored_evidence_only` 和缺少搜索的限制。本次没有自动跨平台热点采集器，配置搜索
-也不等于完整平台覆盖、趋势成立或传播有效。
+已配置的 `web_search` / `web_fetch` 可为原生 Lead 补材料。`read_aihot_signals` 还可读取本机 AIHOT
+的结构化公开动态；它只返回外部资料，不写台账、不生成选题。Lead 选择实际使用的条目后，再经
+`record_marketing_signals` 保存，并由 `review_marketing_signals` 判断与当前业务和受众的相关性。
+AIHOT 的采集、精选和摘要不等于完整平台覆盖、趋势成立或传播有效；重要事实仍需回到原文核对。
+AIHOT 地址由 `AIHOT_BASE_URL` 配置，默认 `http://127.0.0.1:3001`。
 
 定时执行使用持久数据库，在根目录 `config.yaml` 设置后重启 Gateway：
 

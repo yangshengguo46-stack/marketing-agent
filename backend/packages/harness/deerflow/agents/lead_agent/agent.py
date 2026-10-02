@@ -72,7 +72,7 @@ logger = logging.getLogger(__name__)
 
 _BOOTSTRAP_SKILL_NAMES = {"bootstrap"}
 _NON_INTERACTIVE_DISABLED_TOOL_NAMES = frozenset({"ask_clarification"})
-_MARKETING_REVIEW_ALLOWED_TOOL_NAMES = frozenset({"read_marketing_work", "review_marketing_signals", "record_marketing_signals", "web_search", "web_fetch"})
+_MARKETING_REVIEW_ALLOWED_TOOL_NAMES = frozenset({"read_marketing_work", "read_aihot_signals", "review_marketing_signals", "record_marketing_signals", "web_search", "web_fetch"})
 
 # Channels whose inbound messages originate from untrusted external
 # commenters (anyone on a GitHub repo, etc.) and whose run context is

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
+import httpx
 from pydantic import Field, ValidationError, field_validator, model_validator
 
 from deerflow.incubation.contracts import ArtifactEnvelope, IncubationContract, LogicalAccountRef, NonEmptyStr, ProjectRef
@@ -253,6 +255,93 @@ class SignalReviewRun(IncubationContract):
 
 class SignalProvider(Protocol):
     async def read(self, *, window: SignalWindow, scope: tuple[str, ...]) -> Sequence[SignalEvidence | Mapping[str, Any]]: ...
+
+
+class AihotSignalProvider:
+    """Read AIHOT's public, structured feed as untrusted marketing evidence.
+
+    AIHOT performs collection and editorial ranking; it does not decide whether
+    a signal belongs to a specific account. This adapter only normalizes the
+    feed into ``SignalEvidence``. The Lead still has to record the evidence and
+    make the account-specific relevance judgment.
+    """
+
+    def __init__(self, *, base_url: str | None = None, timeout: float = 12.0) -> None:
+        self.base_url = (base_url or os.getenv("AIHOT_BASE_URL") or "http://127.0.0.1:3001").rstrip("/")
+        self.timeout = timeout
+
+    @staticmethod
+    def _timestamp(value: Any) -> datetime | None:
+        if not isinstance(value, str) or not value.strip():
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            return parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
+
+    @staticmethod
+    def _bounded(value: Any, *, limit: int, fallback: str) -> str:
+        text = " ".join(str(value or "").split()) or fallback
+        return text[:limit]
+
+    async def read(self, *, window: SignalWindow, scope: tuple[str, ...]) -> Sequence[SignalEvidence]:
+        requested_window = "24h" if window.end - window.start <= timedelta(days=2) else "7d"
+        params = {"mode": "selected", "window": requested_window, "limit": "30"}
+        url = f"{self.base_url}/api/v1/items"
+        async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=True, trust_env=False) as client:
+            response = await client.get(url, params=params, headers={"Accept": "application/json"})
+            response.raise_for_status()
+            payload = response.json()
+        items = payload.get("items", []) if isinstance(payload, Mapping) else []
+        if not isinstance(items, list):
+            return ()
+        scope_label = next((" ".join(item.split()) for item in scope if item.strip()), "external_trends")
+        observed_now = datetime.now(UTC)
+        signals: list[SignalEvidence] = []
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            published_at = self._timestamp(item.get("publishedAt"))
+            observed_at = self._timestamp(item.get("discoveredAt")) or observed_now
+            timestamp = published_at or observed_at
+            if not window.start <= timestamp <= window.end:
+                continue
+            links = item.get("links") if isinstance(item.get("links"), Mapping) else {}
+            source_uri = links.get("original") or links.get("aihot")
+            if not isinstance(source_uri, str) or not source_uri.strip():
+                continue
+            source = item.get("source") if isinstance(item.get("source"), Mapping) else {}
+            source_name = str(source.get("name") or "AIHOT")
+            score = item.get("score")
+            try:
+                numeric_score = float(score)
+            except (TypeError, ValueError):
+                numeric_score = 0.0
+            credibility = "high" if numeric_score >= 80 else "medium" if numeric_score >= 60 else "low"
+            title = self._bounded(item.get("title"), limit=240, fallback="AIHOT 未命名动态")
+            summary = self._bounded(item.get("summary"), limit=2_000, fallback=title)
+            signal_id = self._bounded(f"aihot:{item.get('id') or source_uri}", limit=128, fallback=f"aihot:{title}")
+            try:
+                signals.append(
+                    SignalEvidence(
+                        signal_id=signal_id,
+                        title=title,
+                        summary=summary,
+                        source_uri=source_uri,
+                        observed_at=observed_at,
+                        source_published_at=published_at,
+                        credibility=credibility,
+                        scope=scope_label,
+                        limitations=(f"aihot_source:{source_name}",),
+                    )
+                )
+            except (TypeError, ValueError, ValidationError):
+                # One malformed upstream item must not hide the rest of the feed.
+                continue
+        return tuple(signals)
 
 
 class LedgerSignalProvider:

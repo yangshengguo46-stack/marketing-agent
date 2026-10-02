@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
+import deerflow.marketing.signals as marketing_signals
 from deerflow.agent_work.authority import RoleAuthority
 from deerflow.agent_work.meaning import ExpectedArtifact, RunMode, SpeechAct, build_interpretation_frame
 from deerflow.agent_work.position import PositionRef
@@ -15,7 +16,7 @@ from deerflow.marketing.opportunities import (
     review_marketing_signals,
 )
 from deerflow.marketing.position import MarketingPositionBinding, MarketingPositionRuntime
-from deerflow.marketing.signals import SignalEvidence
+from deerflow.marketing.signals import AihotSignalProvider, SignalEvidence
 
 PROJECT = ProjectRef(owner_user_id="user-1", project_id="project-1")
 ACCOUNT = LogicalAccountRef(owner_user_id="user-1", project_id="project-1", logical_account_id="account-1")
@@ -340,3 +341,58 @@ def test_topic_proposal_requires_relevance_and_evidence() -> None:
             evidence_artifact_ids=(),
             suggested_next_action="save_topic",
         )
+
+
+@pytest.mark.asyncio
+async def test_aihot_provider_normalizes_public_items_and_filters_out_of_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Response:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {
+                "items": [
+                    {
+                        "id": "item-1",
+                        "title": "AI 助听眼镜发布",
+                        "summary": "本地处理人声与背景噪声。",
+                        "links": {"original": "https://example.com/item-1"},
+                        "publishedAt": "2026-10-02T01:00:00Z",
+                        "discoveredAt": "2026-10-02T02:00:00Z",
+                        "source": {"name": "Example"},
+                        "score": 84,
+                    },
+                    {
+                        "id": "old",
+                        "title": "过期动态",
+                        "summary": "不应出现在窗口内。",
+                        "links": {"original": "https://example.com/old"},
+                        "publishedAt": "2026-09-01T01:00:00Z",
+                        "discoveredAt": "2026-09-01T02:00:00Z",
+                        "source": {"name": "Example"},
+                        "score": 90,
+                    },
+                ]
+            }
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get(self, *_args, **_kwargs):
+            return Response()
+
+    monkeypatch.setattr(marketing_signals.httpx, "AsyncClient", lambda **_kwargs: Client())
+    now = datetime(2026, 10, 2, 3, tzinfo=UTC)
+    signals = await AihotSignalProvider(base_url="http://127.0.0.1:3001").read(
+        window=SignalWindow(start=now - timedelta(hours=4), end=now, timezone="UTC"),
+        scope=("外部趋势",),
+    )
+    assert len(signals) == 1
+    assert signals[0].signal_id == "aihot:item-1"
+    assert signals[0].credibility == "high"
+    assert signals[0].scope == "外部趋势"
+    assert signals[0].source_published_at == datetime(2026, 10, 2, 1, tzinfo=UTC)

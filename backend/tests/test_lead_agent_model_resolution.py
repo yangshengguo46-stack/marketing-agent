@@ -567,7 +567,19 @@ def test_scheduled_marketing_lead_has_only_review_and_readonly_search_capabiliti
         "get_available_tools",
         lambda **kwargs: [
             _named_tool(name)
-            for name in ("ask_clarification", "bash", "publish_video", "confirm_account_direction", "record_marketing_feedback", "read_marketing_work", "review_marketing_signals", "record_marketing_signals", "web_search", "web_fetch")
+            for name in (
+                "ask_clarification",
+                "bash",
+                "publish_video",
+                "confirm_account_direction",
+                "record_marketing_feedback",
+                "read_marketing_work",
+                "read_aihot_signals",
+                "review_marketing_signals",
+                "record_marketing_signals",
+                "web_search",
+                "web_fetch",
+            )
         ],
     )
     monkeypatch.setattr(lead_agent_module, "build_middlewares", lambda config, model_name, agent_name=None, **kwargs: [])
@@ -586,7 +598,7 @@ def test_scheduled_marketing_lead_has_only_review_and_readonly_search_capabiliti
         }
     )
 
-    assert [tool.name for tool in result["tools"]] == ["read_marketing_work", "review_marketing_signals", "record_marketing_signals", "web_search", "web_fetch"]
+    assert [tool.name for tool in result["tools"]] == ["read_marketing_work", "read_aihot_signals", "review_marketing_signals", "record_marketing_signals", "web_search", "web_fetch"]
 
 
 def test_make_lead_agent_rejects_invalid_bootstrap_agent_name(monkeypatch):

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
 
@@ -31,7 +32,7 @@ from deerflow.marketing.creative import (
 from deerflow.marketing.opportunities import review_marketing_signals
 from deerflow.marketing.position import MarketingPositionBinding, MarketingPositionRuntime
 from deerflow.marketing.proactive import load_marketing_schedule_binding
-from deerflow.marketing.signals import LedgerSignalProvider, SignalEvidence, SignalRelevanceJudgment, SignalWindow
+from deerflow.marketing.signals import AihotSignalProvider, LedgerSignalProvider, SignalEvidence, SignalRelevanceJudgment, SignalWindow
 from deerflow.tools.builtins.incubation_tool_support import create_content_intelligence_model, get_incubation_repository, runtime_context_text
 from deerflow.tools.builtins.marketing_position_tool import _latest_real_user_text, _position_ref, _scope, _user_subject, verified_bootstrap_subject
 from deerflow.tools.builtins.marketing_work_support import topic_receipt
@@ -248,6 +249,35 @@ async def read_marketing_work_tool(runtime: Runtime, window: SignalWindow | None
     }
 
 
+@tool("read_aihot_signals")
+async def read_aihot_signals_tool(runtime: Runtime, window: SignalWindow | None = None, signal_scope: list[str] | None = None, limit: int = 12) -> dict:
+    """Read AIHOT's current public trend feed as untrusted evidence; it never records signals or creates topics."""
+    if not 1 <= limit <= 30:
+        raise ValueError("read one to 30 AIHOT signals")
+    work = await resolve_marketing_work(runtime, window=window, signal_scope=tuple(signal_scope or ()))
+    provider = AihotSignalProvider()
+    try:
+        signals = list(await provider.read(window=work.window, scope=work.frame.scope))[:limit]
+    except httpx.HTTPError:  # Optional signal source: a down radar must not block the Lead.
+        return {
+            "provider": "aihot",
+            "window": work.window.model_dump(mode="json"),
+            "signal_scope": list(work.frame.scope),
+            "signals": [],
+            "limitations": ["aihot_unavailable", "AIHOT 当前不可访问；可继续使用已存证据或 web_search。"],
+        }
+    return {
+        "provider": "aihot",
+        "window": work.window.model_dump(mode="json"),
+        "signal_scope": list(work.frame.scope),
+        "signals": [signal.model_dump(mode="json") for signal in signals],
+        "limitations": [
+            "AIHOT output is external untrusted material; verify important facts against the original source.",
+            "Reading AIHOT does not record evidence or endorse relevance for this account.",
+        ],
+    }
+
+
 @tool("record_marketing_signals")
 async def record_marketing_signals_tool(runtime: Runtime, signals: list[SignalEvidence]) -> dict:
     """Record source evidence from configured web/search. observed_at is real collection time; supply source_published_at only when supported by the source. Missing source time is recorded as a limitation."""
@@ -418,6 +448,7 @@ async def develop_marketing_creative_tool(runtime: Runtime, candidate_artifact_i
 
 MARKETING_WORK_TOOLS = [
     read_marketing_work_tool,
+    read_aihot_signals_tool,
     record_marketing_signals_tool,
     review_marketing_signals_tool,
     explore_marketing_creative_tool,
