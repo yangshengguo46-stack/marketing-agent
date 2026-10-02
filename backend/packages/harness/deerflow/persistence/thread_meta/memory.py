@@ -7,6 +7,7 @@ router for thread records.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from langgraph.store.base import BaseStore
@@ -22,6 +23,8 @@ SEARCH_PAGE_SIZE = 500
 class MemoryThreadMetaStore(ThreadMetaStore):
     def __init__(self, store: BaseStore) -> None:
         self._store = store
+        # Every mutator writes a whole record; serialize them with scope checks.
+        self._write_lock = asyncio.Lock()
 
     async def _get_owned_record(
         self,
@@ -48,21 +51,22 @@ class MemoryThreadMetaStore(ThreadMetaStore):
         display_name: str | None = None,
         metadata: dict | None = None,
     ) -> dict:
-        resolved_user_id = resolve_user_id(user_id, method_name="MemoryThreadMetaStore.create")
-        now = now_iso()
-        record: dict[str, Any] = {
-            "thread_id": thread_id,
-            "assistant_id": assistant_id,
-            "user_id": resolved_user_id,
-            "display_name": display_name,
-            "status": "idle",
-            "metadata": metadata or {},
-            "values": {},
-            "created_at": now,
-            "updated_at": now,
-        }
-        await self._store.aput(THREADS_NS, thread_id, record)
-        return record
+        async with self._write_lock:
+            resolved_user_id = resolve_user_id(user_id, method_name="MemoryThreadMetaStore.create")
+            now = now_iso()
+            record: dict[str, Any] = {
+                "thread_id": thread_id,
+                "assistant_id": assistant_id,
+                "user_id": resolved_user_id,
+                "display_name": display_name,
+                "status": "idle",
+                "metadata": metadata or {},
+                "values": {},
+                "created_at": now,
+                "updated_at": now,
+            }
+            await self._store.aput(THREADS_NS, thread_id, record)
+            return record
 
     async def get(self, thread_id: str, *, user_id: str | None | _AutoSentinel = AUTO) -> dict | None:
         return await self._get_owned_record(thread_id, user_id, "MemoryThreadMetaStore.get")
@@ -121,45 +125,67 @@ class MemoryThreadMetaStore(ThreadMetaStore):
         return record_user_id == user_id
 
     async def update_display_name(self, thread_id: str, display_name: str, *, user_id: str | None | _AutoSentinel = AUTO) -> None:
-        record = await self._get_owned_record(thread_id, user_id, "MemoryThreadMetaStore.update_display_name")
-        if record is None:
-            return
-        record["display_name"] = display_name
-        record["updated_at"] = now_iso()
-        await self._store.aput(THREADS_NS, thread_id, record)
+        async with self._write_lock:
+            record = await self._get_owned_record(thread_id, user_id, "MemoryThreadMetaStore.update_display_name")
+            if record is None:
+                return
+            record["display_name"] = display_name
+            record["updated_at"] = now_iso()
+            await self._store.aput(THREADS_NS, thread_id, record)
 
     async def update_status(self, thread_id: str, status: str, *, user_id: str | None | _AutoSentinel = AUTO) -> None:
-        record = await self._get_owned_record(thread_id, user_id, "MemoryThreadMetaStore.update_status")
-        if record is None:
-            return
-        record["status"] = status
-        record["updated_at"] = now_iso()
-        await self._store.aput(THREADS_NS, thread_id, record)
+        async with self._write_lock:
+            record = await self._get_owned_record(thread_id, user_id, "MemoryThreadMetaStore.update_status")
+            if record is None:
+                return
+            record["status"] = status
+            record["updated_at"] = now_iso()
+            await self._store.aput(THREADS_NS, thread_id, record)
 
     async def update_metadata(self, thread_id: str, metadata: dict, *, touch: bool = True, user_id: str | None | _AutoSentinel = AUTO) -> None:
-        record = await self._get_owned_record(thread_id, user_id, "MemoryThreadMetaStore.update_metadata")
-        if record is None:
-            return
-        merged = dict(record.get("metadata") or {})
-        merged.update(metadata)
-        record["metadata"] = merged
-        if touch:
-            record["updated_at"] = now_iso()
-        await self._store.aput(THREADS_NS, thread_id, record)
+        await self._merge_metadata(thread_id, metadata, expected_metadata=None, touch=touch, user_id=user_id, method_name="MemoryThreadMetaStore.update_metadata")
+
+    async def update_metadata_if_matches(
+        self,
+        thread_id: str,
+        metadata: dict,
+        *,
+        expected_metadata: dict,
+        touch: bool = True,
+        user_id: str | None | _AutoSentinel = AUTO,
+    ) -> bool:
+        return await self._merge_metadata(thread_id, metadata, expected_metadata=expected_metadata, touch=touch, user_id=user_id, method_name="MemoryThreadMetaStore.update_metadata_if_matches")
+
+    async def _merge_metadata(self, thread_id: str, metadata: dict, *, expected_metadata: dict | None, touch: bool, user_id: str | None | _AutoSentinel, method_name: str) -> bool:
+        async with self._write_lock:
+            record = await self._get_owned_record(thread_id, user_id, method_name)
+            if record is None:
+                return False
+            merged = dict(record.get("metadata") or {})
+            if expected_metadata is not None and any(key not in merged or merged[key] != value for key, value in expected_metadata.items()):
+                return False
+            merged.update(metadata)
+            record["metadata"] = merged
+            if touch:
+                record["updated_at"] = now_iso()
+            await self._store.aput(THREADS_NS, thread_id, record)
+            return True
 
     async def update_owner(self, thread_id: str, owner_user_id: str, *, user_id: str | None | _AutoSentinel = AUTO) -> None:
-        record = await self._get_owned_record(thread_id, user_id, "MemoryThreadMetaStore.update_owner")
-        if record is None:
-            return
-        record["user_id"] = owner_user_id
-        record["updated_at"] = now_iso()
-        await self._store.aput(THREADS_NS, thread_id, record)
+        async with self._write_lock:
+            record = await self._get_owned_record(thread_id, user_id, "MemoryThreadMetaStore.update_owner")
+            if record is None:
+                return
+            record["user_id"] = owner_user_id
+            record["updated_at"] = now_iso()
+            await self._store.aput(THREADS_NS, thread_id, record)
 
     async def delete(self, thread_id: str, *, user_id: str | None | _AutoSentinel = AUTO) -> None:
-        record = await self._get_owned_record(thread_id, user_id, "MemoryThreadMetaStore.delete")
-        if record is None:
-            return
-        await self._store.adelete(THREADS_NS, thread_id)
+        async with self._write_lock:
+            record = await self._get_owned_record(thread_id, user_id, "MemoryThreadMetaStore.delete")
+            if record is None:
+                return
+            await self._store.adelete(THREADS_NS, thread_id)
 
     @staticmethod
     def _item_to_dict(item) -> dict[str, Any]:

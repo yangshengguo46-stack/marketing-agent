@@ -88,6 +88,25 @@ class ThreadMetaStore(abc.ABC):
         pass
 
     @abc.abstractmethod
+    async def update_metadata_if_matches(
+        self,
+        thread_id: str,
+        metadata: dict,
+        *,
+        expected_metadata: dict,
+        touch: bool = True,
+        user_id: str | None | _AutoSentinel = AUTO,
+    ) -> bool:
+        """Atomically merge metadata only when owner and expected keys match.
+
+        Each expected key must exist with the supplied value. Validation and
+        merge share the same write lock/transaction. Return False without
+        changing the row when it is missing, inaccessible, or mismatched.
+        ``touch`` has the same meaning as in ``update_metadata``.
+        """
+        pass
+
+    @abc.abstractmethod
     async def update_owner(self, thread_id: str, owner_user_id: str, *, user_id: str | None | _AutoSentinel = AUTO) -> None:
         """Move a thread metadata row to a new owner.
 

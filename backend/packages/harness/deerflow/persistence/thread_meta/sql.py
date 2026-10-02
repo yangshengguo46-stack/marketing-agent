@@ -214,6 +214,21 @@ class ThreadMetaRepository(ThreadMetaStore):
         preserve recency ordering for metadata-only changes such as pin/unpin.
         """
         resolved_user_id = resolve_user_id(user_id, method_name="ThreadMetaRepository.update_metadata")
+        await self._merge_metadata(thread_id, metadata, expected_metadata=None, touch=touch, resolved_user_id=resolved_user_id)
+
+    async def update_metadata_if_matches(
+        self,
+        thread_id: str,
+        metadata: dict,
+        *,
+        expected_metadata: dict,
+        touch: bool = True,
+        user_id: str | None | _AutoSentinel = AUTO,
+    ) -> bool:
+        resolved_user_id = resolve_user_id(user_id, method_name="ThreadMetaRepository.update_metadata_if_matches")
+        return await self._merge_metadata(thread_id, metadata, expected_metadata=expected_metadata, touch=touch, resolved_user_id=resolved_user_id)
+
+    async def _merge_metadata(self, thread_id: str, metadata: dict, *, expected_metadata: dict | None, touch: bool, resolved_user_id: str | None) -> bool:
         async with self._sf() as session:
             if session.get_bind().dialect.name == "sqlite":
                 # A deferred SQLite transaction does not reserve the writer
@@ -226,10 +241,12 @@ class ThreadMetaRepository(ThreadMetaStore):
                 result = await session.execute(select(ThreadMetaRow).where(ThreadMetaRow.thread_id == thread_id).with_for_update())
                 row = result.scalar_one_or_none()
             if row is None:
-                return
+                return False
             if resolved_user_id is not None and row.user_id != resolved_user_id:
-                return
+                return False
             merged = dict(row.metadata_json or {})
+            if expected_metadata is not None and any(key not in merged or merged[key] != value for key, value in expected_metadata.items()):
+                return False
             merged.update(metadata)
             row.metadata_json = merged
             if touch:
@@ -241,6 +258,7 @@ class ThreadMetaRepository(ThreadMetaStore):
                 # hook, and preserves recency ordering.
                 flag_modified(row, "updated_at")
             await session.commit()
+            return True
 
     async def update_owner(
         self,

@@ -2907,7 +2907,7 @@ def test_marketing_review_runner_publishes_to_existing_run_stream():
         bridge = SimpleNamespace(publish=AsyncMock())
         thread_store = SimpleNamespace(
             get=AsyncMock(return_value={"metadata": {"incubation_project_id": "project-1", "incubation_logical_account_id": "account-1"}}),
-            update_metadata=AsyncMock(),
+            update_metadata_if_matches=AsyncMock(return_value=True),
         )
         binding = MarketingScheduleBinding(binding_artifact_id="binding-1", owner_user_id="owner-1", project_id="project-1", logical_account_id="account-1", position_id="position-1", signal_scope=("training",))
         binding_artifact = SimpleNamespace(artifact_id="binding-1", artifact_type="marketing_position_binding", project=review.binding.project, logical_account=review.binding.logical_account, payload=binding.model_dump(mode="json"))
@@ -2924,8 +2924,8 @@ def test_marketing_review_runner_publishes_to_existing_run_stream():
             "custom",
             {"type": "marketing_signal_review", "review": review.model_dump(mode="json")},
         )
-        thread_store.update_metadata.assert_awaited_once()
-        notification = thread_store.update_metadata.call_args.args[1]["deerflow_marketing_signal_review"]
+        thread_store.update_metadata_if_matches.assert_awaited_once()
+        notification = thread_store.update_metadata_if_matches.call_args.args[1]["deerflow_marketing_signal_review"]
         assert notification["type"] == "marketing_signal_review"
 
     asyncio.run(_scenario())

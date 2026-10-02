@@ -108,7 +108,7 @@ async def run_marketing_review_for_app(app: FastAPI, **kwargs):
     # The callback may run after the Lead stream has already emitted END.
     # Persist a bounded, server-owned notification on the bound thread so
     # clients can discover the review even when they missed the late SSE.
-    await thread_store.update_metadata(
+    notified = await thread_store.update_metadata_if_matches(
         thread_id,
         {
             MARKETING_REVIEW_NOTIFICATION_KEY: {
@@ -118,9 +118,12 @@ async def run_marketing_review_for_app(app: FastAPI, **kwargs):
                 "review": review.model_dump(mode="json"),
             }
         },
+        expected_metadata={INCUBATION_PROJECT_ID_KEY: binding.project_id, INCUBATION_LOGICAL_ACCOUNT_ID_KEY: binding.logical_account_id},
         touch=False,
         user_id=owner_user_id,
     )
+    if not notified:
+        raise ValueError("marketing review thread scope changed before notification")
     stream_bridge = getattr(app.state, "stream_bridge", None)
     if run_id and stream_bridge is not None:
         await stream_bridge.publish(
