@@ -45,7 +45,8 @@ class ExplorationRun(IncubationContract):
     routes: tuple[ExplorationRoute, ...] = Field(max_length=3)
     candidates: tuple[CandidateSample, ...] = Field(max_length=9)
     budget: int = Field(ge=0, le=9)
-    limitations: tuple[NonEmptyStr, ...] = Field(default=(), max_length=24)
+    # Up to 24 caller limitations plus one system-generated skip marker.
+    limitations: tuple[NonEmptyStr, ...] = Field(default=(), max_length=25)
     candidate_artifact_ids: tuple[str, ...] = ()
 
     @model_validator(mode="after")
@@ -249,6 +250,8 @@ async def explore_creative(
     Budget counts candidate samples, not model tokens or marketing quality.
     Route material_scope contains ledger IDs and is recorded as provenance.
     """
+    if len(limitations) > 24:
+        raise ValueError("exploration accepts at most 24 supplied limitations")
     run = ExplorationRun(
         run_id="pending",
         binding=MarketingPositionBinding.model_validate(runtime.binding.model_dump(mode="python")),
@@ -274,7 +277,7 @@ async def explore_creative(
     }
     run_id = f"creative-{_digest(identity)[:32]}"
     if not run.routes:
-        return run.model_copy(update={"run_id": run_id, "limitations": tuple(dict.fromkeys((*run.limitations, "exploration_skipped")))})
+        return ExplorationRun.model_validate(run.model_dump(mode="python") | {"run_id": run_id, "limitations": tuple(dict.fromkeys((*run.limitations, "exploration_skipped")))})
     artifacts = []
     for candidate in run.candidates:
         artifact = await context.store(

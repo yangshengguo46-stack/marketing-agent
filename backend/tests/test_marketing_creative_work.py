@@ -13,6 +13,7 @@ from deerflow.marketing.creative import (
     ColdRead,
     EditInstruction,
     ExplorationRoute,
+    ExplorationRun,
     compare_creative,
     develop_creative_work,
     explore_creative,
@@ -93,6 +94,22 @@ async def test_unnecessary_exploration_is_skipped_without_writes():
     assert result.candidates == () and result.candidate_artifact_ids == ()
     assert result.frame_artifact_id is None
     assert "exploration_skipped" in result.limitations
+    assert repository.put_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_skip_at_limit_preserves_all_limitations_and_roundtrips_without_writes():
+    repository, runtime, frame, _ = setup()
+    limitations = tuple(f"limitation-{i}" for i in range(24))
+    kwargs = dict(runtime=runtime, frame=frame, routes=(), candidates=(), budget=0, limitations=limitations)
+    result = await explore_creative(**kwargs)
+    assert result.limitations == (*limitations, "exploration_skipped")
+    assert ExplorationRun.model_validate(result.model_dump(mode="json")) == result
+    assert await explore_creative(**kwargs) == result
+    assert result.frame_artifact_id is None and result.candidate_artifact_ids == ()
+    assert repository.put_calls == 0
+    with pytest.raises(ValueError):
+        await explore_creative(**(kwargs | {"limitations": (*limitations, "too-many")}))
     assert repository.put_calls == 0
 
 
