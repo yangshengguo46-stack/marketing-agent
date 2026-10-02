@@ -157,6 +157,16 @@ from deerflow.config import get_app_config
 
 ### V6 Content Incubation Core
 
+`marketing/creative.py` exposes optional bounded exploration, blind cold reads, comparisons, and local edits on the
+same incubation artifact repository. Callers supply creative text and judgment; the services enforce position/frame
+authority, owner/project/account scope, known parent lineage, at most three routes and nine samples, and content-addressed
+replay. `material_scope` holds ledger artifact IDs. Cold-reader providers receive only candidate ID, title, and sample;
+they must not share author context out of band. `reader_ref` versions the reader/prompt for replay. Candidate `core` is
+explicit proposal text; local edits require exact agreement with the recorded core, a defect, requested change, and
+change log. That agreement is not proof of semantic preservation. Creative artifacts remain candidates/interpretations;
+comparison and selection create no `TopicBrief`, `MessagePlan`, `BaseDraft`, or direction confirmation. Lead tools own
+any subsequent formal work through the existing content path.
+
 `content_intelligence/` owns `ComprehensionRecord -> ContentWorldView -> TopicBrief -> MessagePlan -> BaseDraft`;
 downstream format or production runs only on explicit request. A frozen `map_root` expands content opportunities,
 not account positioning, and every topic binds its map version. Labels are evidence, never gates.
