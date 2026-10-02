@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, ValidationError, field_validator, model_validator
 
 from deerflow.incubation.contracts import ArtifactEnvelope, IncubationContract, LogicalAccountRef, NonEmptyStr, ProjectRef
 from deerflow.marketing.position import MarketingPositionBinding
@@ -224,6 +224,35 @@ class SignalProvider(Protocol):
     async def read(self, *, window: SignalWindow, scope: tuple[str, ...]) -> Sequence[SignalEvidence | Mapping[str, Any]]: ...
 
 
+class LedgerSignalProvider:
+    """Read collected evidence within one server-resolved account binding.
+
+    Scope labels match exactly after whitespace/case normalization. Ledger
+    storage does not make external evidence authoritative: malformed payloads
+    are ignored, and the normal review still checks credibility and relevance.
+    """
+
+    def __init__(self, repository: MarketingArtifactRepository, *, project: ProjectRef, logical_account: LogicalAccountRef) -> None:
+        self._repository = repository
+        self._project = project
+        self._logical_account = logical_account
+
+    async def read(self, *, window: SignalWindow, scope: tuple[str, ...]) -> Sequence[SignalEvidence]:
+        allowed_scope = {" ".join(item.split()).casefold() for item in scope if item.strip()}
+        artifacts = await self._repository.list_artifacts(self._project, logical_account=self._logical_account, artifact_type="signal_evidence")
+        signals = []
+        for artifact in sorted(artifacts, key=lambda item: item.artifact_id):
+            if artifact.project != self._project or artifact.logical_account != self._logical_account or artifact.artifact_type != "signal_evidence":
+                continue
+            try:
+                signal = SignalEvidence.model_validate(artifact.payload)
+            except ValidationError:
+                continue
+            if window.start <= signal.observed_at <= window.end and signal.scope.casefold() in allowed_scope:
+                signals.append(signal)
+        return signals
+
+
 class MarketingArtifactRepository(Protocol):
     async def put_artifact(self, artifact: ArtifactEnvelope) -> ArtifactEnvelope: ...
 
@@ -237,6 +266,7 @@ class MarketingArtifactRepository(Protocol):
 
 
 __all__ = [
+    "LedgerSignalProvider",
     "MarketingArtifactRepository",
     "OpportunityCandidate",
     "SignalEvidence",

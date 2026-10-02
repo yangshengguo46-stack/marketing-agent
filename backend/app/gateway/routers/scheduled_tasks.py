@@ -17,8 +17,10 @@ from app.gateway.deps import (
     get_scheduled_task_service,
     get_thread_store,
 )
+from deerflow.incubation.contracts import INCUBATION_LOGICAL_ACCOUNT_ID_KEY, INCUBATION_PROJECT_ID_KEY
 from deerflow.marketing.proactive import (
     FIXED_MARKETING_SIGNAL_REVIEW_PROMPT,
+    MarketingScheduleBinding,
     create_marketing_signal_schedule,
     load_marketing_schedule_binding,
 )
@@ -32,6 +34,21 @@ from deerflow.scheduler.schedules import (
 from deerflow.utils.thread_id import ThreadId
 
 router = APIRouter(prefix="/api", tags=["scheduled-tasks"])
+
+
+async def _load_thread_marketing_binding(request: Request, *, binding_artifact_id: str, user_id: str, thread_id: str) -> MarketingScheduleBinding:
+    binding = await load_marketing_schedule_binding(
+        binding_artifact_id=binding_artifact_id,
+        owner_user_id=user_id,
+        artifact_repository=get_incubation_ledger_repo(request),
+    )
+    thread = await get_thread_store(request).get(thread_id, user_id=user_id)
+    if thread is None:
+        raise HTTPException(status_code=404, detail="Thread not found")
+    metadata = thread.get("metadata") or {}
+    if metadata.get(INCUBATION_PROJECT_ID_KEY) != binding.project_id or metadata.get(INCUBATION_LOGICAL_ACCOUNT_ID_KEY) != binding.logical_account_id:
+        raise ValueError("Thread project/account scope does not match marketing binding")
+    return binding
 
 
 def _ensure_task_mutable(task: dict[str, Any]) -> None:
@@ -128,10 +145,11 @@ async def create_scheduled_task(request: Request, body: ScheduledTaskCreateReque
             raise HTTPException(status_code=422, detail="marketing signal review schedules require reuse_thread with thread_id")
         artifact_repository = get_incubation_ledger_repo(request)
         try:
-            binding = await load_marketing_schedule_binding(
+            binding = await _load_thread_marketing_binding(
+                request,
                 binding_artifact_id=body.marketing_binding_artifact_id,
-                owner_user_id=str(user.id),
-                artifact_repository=artifact_repository,
+                user_id=str(user.id),
+                thread_id=body.thread_id,
             )
             created = await create_marketing_signal_schedule(
                 user_id=str(user.id),
@@ -195,16 +213,7 @@ async def update_scheduled_task(task_id: str, request: Request, body: ScheduledT
             raise HTTPException(status_code=422, detail="marketing signal review schedules require cron")
         if body.thread_id is None and existing.get("thread_id") is None:
             raise HTTPException(status_code=422, detail="marketing signal review schedules require thread_id")
-        artifact_repository = get_incubation_ledger_repo(request)
-        try:
-            binding = await load_marketing_schedule_binding(
-                binding_artifact_id=body.marketing_binding_artifact_id,
-                owner_user_id=str(user.id),
-                artifact_repository=artifact_repository,
-            )
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        updates["marketing_binding_artifact_id"] = binding.binding_artifact_id
+        updates["marketing_binding_artifact_id"] = body.marketing_binding_artifact_id
         updates["prompt"] = FIXED_MARKETING_SIGNAL_REVIEW_PROMPT
     elif existing.get("marketing_binding_artifact_id") is not None:
         # The proactive task prompt is server-owned and cannot be replaced by
@@ -227,6 +236,12 @@ async def update_scheduled_task(task_id: str, request: Request, body: ScheduledT
         thread_store = get_thread_store(request)
         if not await thread_store.check_access(str(effective_thread_id), str(user.id), require_existing=True):
             raise HTTPException(status_code=404, detail="Thread not found")
+        binding_artifact_id = updates.get("marketing_binding_artifact_id", existing.get("marketing_binding_artifact_id"))
+        if binding_artifact_id is not None:
+            try:
+                await _load_thread_marketing_binding(request, binding_artifact_id=binding_artifact_id, user_id=str(user.id), thread_id=str(effective_thread_id))
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
     elif effective_context_mode == "fresh_thread_per_run":
         updates["thread_id"] = None
     if "timezone" in updates:

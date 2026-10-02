@@ -25,7 +25,7 @@ from deerflow.incubation.account_audience import select_current_account_audience
 from deerflow.incubation.contracts import ArtifactEnvelope, LogicalAccountRef, ProjectRef
 from deerflow.marketing.opportunities import review_marketing_signals
 from deerflow.marketing.position import MarketingPositionBinding, MarketingPositionRuntime
-from deerflow.marketing.signals import SignalProvider, SignalReviewRun, SignalWindow
+from deerflow.marketing.signals import LedgerSignalProvider, SignalProvider, SignalReviewRun, SignalWindow
 from deerflow.scheduler.schedules import next_run_at, normalize_cron_expression, validate_timezone
 
 FIXED_MARKETING_SIGNAL_REVIEW_PROMPT = (
@@ -72,8 +72,9 @@ class _LedgerMarketingReviewRuntime:
     """Concrete scheduler runtime backed by the incubation ledger.
 
     The Lead run remains the single user-visible executor.  This adapter seals
-    the bounded review receipt after the run is admitted. The provider is
-    injected by the server; subject and audience come from the scoped ledger.
+    the bounded review receipt after the run is admitted. The server selects
+    a scoped ledger provider or an injected adapter; subject and audience
+    come from the scoped ledger.
     An unavailable provider produces an explicit, persisted blocker.
     """
 
@@ -213,7 +214,16 @@ class LedgerMarketingRuntimeFactory:
             owner_user_id=owner_user_id,
             artifact_repository=self._artifact_repository,
         )
-        return _LedgerMarketingReviewRuntime(binding_artifact=artifact, binding=binding, repository=self._artifact_repository, signal_provider=self._signal_provider)
+        signal_provider = self._signal_provider
+        if signal_provider is None and callable(getattr(self._artifact_repository, "list_artifacts", None)):
+            # Construct the default only after resolving the owner-scoped
+            # binding; request metadata cannot choose a ledger scope.
+            signal_provider = LedgerSignalProvider(
+                self._artifact_repository,
+                project=ProjectRef(owner_user_id=binding.owner_user_id, project_id=binding.project_id),
+                logical_account=LogicalAccountRef(owner_user_id=binding.owner_user_id, project_id=binding.project_id, logical_account_id=binding.logical_account_id),
+            )
+        return _LedgerMarketingReviewRuntime(binding_artifact=artifact, binding=binding, repository=self._artifact_repository, signal_provider=signal_provider)
 
 
 def _artifact_value(artifact: Any, name: str, default: Any = None) -> Any:

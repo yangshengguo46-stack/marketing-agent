@@ -5,6 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
+from langgraph.store.memory import InMemoryStore
 from pydantic import ValidationError
 
 from app.gateway.routers import scheduled_tasks
@@ -20,6 +22,7 @@ from deerflow.marketing.proactive import (
     run_scheduled_marketing_signal_review,
 )
 from deerflow.marketing.signals import SignalReviewRun, SignalWindow
+from deerflow.persistence.thread_meta.memory import MemoryThreadMetaStore
 
 
 def _binding(**overrides):
@@ -146,7 +149,8 @@ async def test_router_marketing_schedule_overrides_client_prompt():
     )
     user = SimpleNamespace(id=binding.owner_user_id)
     config = SimpleNamespace(scheduler=SimpleNamespace(min_once_delay_seconds=60))
-    thread_store = SimpleNamespace(check_access=AsyncMock(return_value=True))
+    thread_store = MemoryThreadMetaStore(InMemoryStore())
+    await thread_store.create("thread-bound", user_id=binding.owner_user_id, metadata={"incubation_project_id": binding.project_id, "incubation_logical_account_id": binding.logical_account_id})
     old = (
         scheduled_tasks.get_scheduled_task_repo,
         scheduled_tasks.get_incubation_ledger_repo,
@@ -319,7 +323,8 @@ async def test_ledger_runtime_persists_blocked_review_receipt():
 
 
 @pytest.mark.asyncio
-async def test_configured_ledger_runtime_reads_bound_scope_persists_topics_and_reuses_occurrence():
+@pytest.mark.parametrize("source", ["injected", "ledger", "ledger_empty"])
+async def test_configured_ledger_runtime_reads_bound_scope_persists_topics_and_reuses_occurrence(source):
     project = ProjectRef(owner_user_id="owner-1", project_id="project-1")
     account = LogicalAccountRef(owner_user_id="owner-1", project_id="project-1", logical_account_id="account-1")
     due = datetime(2026, 10, 1, 12, tzinfo=UTC)
@@ -415,6 +420,39 @@ async def test_configured_ledger_runtime_reads_bound_scope_persists_topics_and_r
             ]
 
     ledger, provider = Ledger(), Provider()
+    if source == "ledger":
+        signal = {
+            "signal_id": "training-1",
+            "title": "Creator training demand",
+            "summary": "Creators need training",
+            "source_uri": "https://example.com/creator-training",
+            "observed_at": due.isoformat(),
+            "credibility": "high",
+            "scope": "creator economy",
+        }
+        for overrides, scope_project, scope_account in [
+            ({}, project, account),
+            ({"signal_id": "outside-scope", "scope": "forged prompt scope"}, project, account),
+            ({"signal_id": "too-old", "observed_at": (due - timedelta(hours=49)).isoformat()}, project, account),
+            ({"signal_id": "future", "observed_at": (due + timedelta(seconds=1)).isoformat()}, project, account),
+            ({"signal_id": "malformed", "source_uri": "file:///private"}, project, account),
+            ({"signal_id": "other-account"}, project, account.model_copy(update={"logical_account_id": "other"})),
+            ({"signal_id": "other-project"}, project.model_copy(update={"project_id": "other"}), account.model_copy(update={"project_id": "other"})),
+            ({"signal_id": "other-owner"}, project.model_copy(update={"owner_user_id": "other"}), account.model_copy(update={"owner_user_id": "other"})),
+        ]:
+            item = ArtifactEnvelope.seal(
+                project=scope_project,
+                logical_account=scope_account,
+                artifact_type="signal_evidence",
+                version=1,
+                payload={**signal, **overrides},
+                parents=(),
+                created_at=due,
+                source_thread_id="thread-bound",
+                source_run_id="collected",
+            )
+            ledger.artifacts[item.artifact_id] = item
+    configured_provider = provider if source == "injected" else None
     metadata = {
         "scheduled_task_id": "task-1",
         "scheduled_task_run_id": "attempt-1",
@@ -424,28 +462,102 @@ async def test_configured_ledger_runtime_reads_bound_scope_persists_topics_and_r
         "scope": ("forged prompt scope",),
         "subject": {"subject_expression": "forged"},
     }
-    runtime = await LedgerMarketingRuntimeFactory(ledger, signal_provider=provider).from_binding_artifact(
+    runtime = await LedgerMarketingRuntimeFactory(ledger, signal_provider=configured_provider).from_binding_artifact(
         binding_artifact_id=binding_artifact.artifact_id,
         owner_user_id="owner-1",
     )
     review = await runtime.run_signal_review(scheduled_run_metadata=metadata)
-    assert len(provider.calls) == 1
-    assert set(provider.calls[0][1]) == set(binding.signal_scope)
-    assert provider.calls[0][0].end == due
-    assert provider.calls[0][0].start == due - timedelta(hours=48)
-    assert len(review.topic_proposals) == 1
-    assert review.topic_proposals[0].content_audience == "new creators"
-    assert {item.artifact_type for item in ledger.writes} >= {"topic_proposal", "signal_review_run"}
+    if source == "injected":
+        assert len(provider.calls) == 1
+        assert set(provider.calls[0][1]) == set(binding.signal_scope)
+        assert provider.calls[0][0].end == due
+        assert provider.calls[0][0].start == due - timedelta(hours=48)
+    if source == "ledger_empty":
+        assert review.signals == ()
+        assert review.topic_proposals == ()
+        assert review.limitations == ("no_signals",)
+    else:
+        assert [item.signal_id for item in review.signals] == ["training-1"]
+        assert len(review.topic_proposals) == 1
+        assert review.topic_proposals[0].content_audience == "new creators"
+        assert {item.artifact_type for item in ledger.writes} >= {"topic_proposal", "signal_review_run"}
     receipt = next(item for item in ledger.writes if item.artifact_type == "signal_review_run")
     assert receipt.payload == review.model_dump(mode="json")
     write_count = len(ledger.writes)
     # A recreated runtime and new attempt must reuse the durable occurrence.
-    runtime = await LedgerMarketingRuntimeFactory(ledger, signal_provider=provider).from_binding_artifact(
+    runtime = await LedgerMarketingRuntimeFactory(ledger, signal_provider=configured_provider).from_binding_artifact(
         binding_artifact_id=binding_artifact.artifact_id,
         owner_user_id="owner-1",
     )
     replay = await runtime.run_signal_review(scheduled_run_metadata={**metadata, "scheduled_task_run_id": "attempt-2", "run_id": "run-2"})
     assert replay == review
-    assert len(provider.calls) == 1
+    assert len(provider.calls) == (1 if source == "injected" else 0)
     assert len(ledger.writes) == write_count
     assert next(item.artifact_id for item in ledger.writes if item.artifact_type == "signal_review_run") == receipt.artifact_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["create", "update", "bind_existing", "change_thread"])
+@pytest.mark.parametrize("thread_scope", ["matching", "other_project", "other_account", "missing"])
+async def test_marketing_schedule_requires_matching_thread_scope(monkeypatch, operation, thread_scope):
+    binding = _binding()
+    artifact = SimpleNamespace(
+        artifact_id=binding.binding_artifact_id,
+        artifact_type="marketing_position_binding",
+        project=SimpleNamespace(owner_user_id=binding.owner_user_id, project_id=binding.project_id),
+        logical_account=SimpleNamespace(logical_account_id=binding.logical_account_id),
+        payload=binding.model_dump(mode="json"),
+    )
+    metadata = {"incubation_project_id": "project-1", "incubation_logical_account_id": "account-1"}
+    if thread_scope == "other_project":
+        metadata["incubation_project_id"] = "project-2"
+    elif thread_scope == "other_account":
+        metadata["incubation_logical_account_id"] = "account-2"
+    elif thread_scope == "missing":
+        metadata = {}
+    thread_store = MemoryThreadMetaStore(InMemoryStore())
+    await thread_store.create("thread-selected", user_id="owner-1", metadata=metadata)
+    tasks = _TaskRepository()
+    existing = {
+        "id": "task-1",
+        "status": "enabled",
+        "context_mode": "reuse_thread",
+        "thread_id": "thread-original" if operation == "change_thread" else "thread-selected",
+        "schedule_type": "cron",
+        "marketing_binding_artifact_id": None if operation == "bind_existing" else "binding-1",
+    }
+    tasks.get = AsyncMock(return_value=existing)
+    tasks.update = AsyncMock(side_effect=lambda *args, **kwargs: {**existing, **kwargs["updates"]})
+    monkeypatch.setattr(scheduled_tasks, "get_scheduled_task_repo", lambda _: tasks)
+    monkeypatch.setattr(scheduled_tasks, "get_incubation_ledger_repo", lambda _: _ArtifactRepository(artifact))
+    monkeypatch.setattr(scheduled_tasks, "get_thread_store", lambda _: thread_store)
+    monkeypatch.setattr(scheduled_tasks, "get_optional_user_from_request", AsyncMock(return_value=SimpleNamespace(id="owner-1")))
+    monkeypatch.setattr(scheduled_tasks, "get_config", lambda: SimpleNamespace(scheduler=SimpleNamespace(min_once_delay_seconds=60)))
+
+    async def invoke():
+        if operation == "create":
+            body = scheduled_tasks.ScheduledTaskCreateRequest(
+                title="Review",
+                prompt="Review",
+                schedule_type="cron",
+                schedule_spec={"cron": "0 9 * * *"},
+                timezone="UTC",
+                marketing_binding_artifact_id="binding-1",
+                context_mode="reuse_thread",
+                thread_id="thread-selected",
+            )
+            return await scheduled_tasks.create_scheduled_task.__wrapped__(request=SimpleNamespace(), body=body)
+        body = scheduled_tasks.ScheduledTaskUpdateRequest(title="Edited review", marketing_binding_artifact_id="binding-1" if operation == "bind_existing" else None, thread_id="thread-selected" if operation == "change_thread" else None)
+        return await scheduled_tasks.update_scheduled_task.__wrapped__(task_id="task-1", request=SimpleNamespace(), body=body)
+
+    if thread_scope == "matching":
+        result = await invoke()
+        assert result["marketing_binding_artifact_id"] == "binding-1"
+        assert result["prompt"] == FIXED_MARKETING_SIGNAL_REVIEW_PROMPT
+    else:
+        with pytest.raises(HTTPException) as exc:
+            await invoke()
+        assert exc.value.status_code == 422
+        assert "scope" in exc.value.detail
+        assert tasks.kwargs is None
+        tasks.update.assert_not_awaited()

@@ -375,6 +375,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             from deerflow.marketing.proactive import LedgerMarketingRuntimeFactory
 
             if getattr(app.state, "incubation_ledger_repo", None) is not None:
+                # The factory defaults to account-scoped ledger evidence when
+                # no external signal adapter has been injected by the server.
                 app.state.marketing_runtime_factory = LedgerMarketingRuntimeFactory(
                     app.state.incubation_ledger_repo,
                     signal_provider=getattr(app.state, "marketing_signal_provider", None),

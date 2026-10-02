@@ -1648,7 +1648,7 @@ Current MVP limits:
 
 Enable background polling with `config.yaml -> scheduler.enabled`. Manual trigger uses the same scheduled-task resource and execution path.
 
-Marketing signal schedules use a server-owned account binding and an existing thread. With a server-configured signal provider and account subject/audience facts, they read the bound scope, persist evidence-backed topic proposals, and notify that thread. Missing providers or subject facts produce explicit review blockers. Retries of the same due occurrence reuse the persisted review. Marketing schedules do not support manual triggers and cannot confirm directions or publish.
+Marketing signal schedules use a server-owned account binding and an existing thread whose project/account metadata matches that binding. By default, reviews read `signal_evidence` artifacts from that owner/project/account’s incubation ledger, accepting valid evidence within the review window whose scope label matches a bound signal scope (ignoring case and extra whitespace). A server-injected signal provider can replace this source. With account subject/audience facts, reviews persist evidence-backed topic proposals and notify the bound thread; an empty ledger reports `no_signals`, while unavailable providers or subject facts produce explicit review blockers. Retries of the same due occurrence reuse the persisted review. Marketing schedules do not support manual triggers and cannot confirm directions or publish.
 
 ## Terminal Workbench (TUI)
 
