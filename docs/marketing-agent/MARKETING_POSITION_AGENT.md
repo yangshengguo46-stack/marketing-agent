@@ -161,6 +161,9 @@ binding = await repository.put_artifact(binding)
 
 ## 离线结构评估与真实业务验收
 
+最终验收为 681 项针对性检查通过；完整后端离线回归为 12,940 passed、19 failed、73 skipped。
+19 个失败编号与原始底座复测一致，完整命令、分类及验证边界见 [交付验收记录](VERIFICATION.md)。
+
 ```sh
 cd backend
 PYTHONPATH=packages/harness uv run pytest tests/evals/test_marketing_position_evals.py -q
