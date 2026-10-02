@@ -139,13 +139,23 @@ def require_create_request(runtime: Runtime) -> dict[str, str]:
     # Recognize a bounded imperative with a concrete writing object, optionally
     # expressed as a polite question. Verb-like nouns and status suffixes cannot
     # occupy the object slot (e.g. 生成式 AI, 写正文了吗).
-    first_clause = re.split(r"[，,。;；\n]", intent, maxsplit=1)[0].strip()
+    complete_request = intent.rstrip(" \t\r\n，,。.;；")
+    clauses = [c.strip() for c in re.split(r"(?:[，,。.;；\n]+\s*)?(?:但是?|不过|\b(?:but|however)\b)\s*|[，,。.;；\n]+", complete_request, flags=re.IGNORECASE)]
+    first_clause = clauses[0] if clauses else ""
+    # Every remaining clause must be a fully understood content constraint.
+    # Unknown suffixes never inherit authorization from the first imperative;
+    # this deliberately avoids enumerating all ways a user could say 'wait'.
+    source_constraint = r"(?:(?:包含|引用|保留|加入)(?:原话|句子|这句话|标题)?引文|(?:主题|标题|开头|结尾)(?:是|为|用|叫)引文)"
+    style_constraint = r"(?:(?:语气|风格)(?:要|保持|采用|是|为)?(?:轻松|自然|简洁|口语化|正式|克制|温暖|直接|专业|幽默)(?:一点|一些)?|(?:不要|别)写成(?:广告|口号|套话)|(?:用|采用)(?:短句|口语|第一人称|第二人称))"
+    length_constraint = r"(?:字数(?:控制在|为|约)?|控制在|大约|约)?[0-9]+(?:到[0-9]+)?字(?:以内|左右)?"
+    courtesy = r"(?:谢谢(?:你)?|麻烦了|可以吗|好吗|行吗)"
+    suffixes_resolved = all(re.fullmatch(rf"(?:{source_constraint}|{style_constraint}|{length_constraint}|{courtesy})[？?!！]?", clause) for clause in clauses[1:])
     prefix = r"(?:(?:能不能|可不可以|能否|是否可以|可以|能)(?:帮我|给我|替我)?|请(?:帮我|给我)?|帮我|麻烦你(?:帮我)?|给我|现在|继续|先)?"
-    modifiers = r"(?:(?:[一二两三四五六七八九十0-9]+(?:篇|份|版|段|个|条)?|这(?:篇|份|版|段|个|条)|关于|围绕|针对)[^？?]*?)?"
+    modifiers = r"(?:[一二两三四五六七八九十0-9]+(?:篇|份|版|段|个|条)?|这(?:篇|份|版|段|个|条))?(?:(?:关于|围绕|针对)[^？?]+?)?"
     chinese = re.fullmatch(rf"{prefix}\s*{action}\s*{modifiers}{target}(?:给我|即可|就好|吧|呀|啊)?(?:可以吗|好吗|行吗|吗|么)?[？?!！]?", first_clause)
     english = re.fullmatch(
         r"(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:write|draft|create|revise|develop)\s+(?:a |an |the |this |some )?[^?]+(?:draft|article|post|copy|text|script|paragraph|headline)[?！!]?$", first_clause, re.IGNORECASE
     )
-    if conditional or stop or not (chinese or english):
+    if conditional or stop or not (chinese or english) or not suffixes_resolved:
         raise ValueError("formal content requires a current explicit create request")
     return {"create_user_message_ref": message_ref(message, index)}

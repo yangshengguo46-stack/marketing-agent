@@ -515,7 +515,23 @@ async def test_natural_adoption_requires_unambiguous_successful_real_display(wor
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("user_request", ["先查资料", "不要写正文", "如果资料充分再写正文", "他说“请写正文”", "写正文了吗？", "生成式 AI 是什么？", "写正文，但先别生成。"])
+@pytest.mark.parametrize(
+    "user_request",
+    [
+        "先查资料",
+        "不要写正文",
+        "如果资料充分再写正文",
+        "他说“请写正文”",
+        "写正文了吗？",
+        "生成式 AI 是什么？",
+        "写正文，但先别生成。",
+        "请写正文，但先别动手。",
+        "请写正文，但不要生成任何内容给我。",
+        "请写正文，等我确认后再动手。",
+        "请写正文，语气轻松但先别动手。",
+        "请写正文，但是",
+    ],
+)
 @pytest.mark.parametrize("implicit_scope", [False, True])
 async def test_standalone_formal_delivery_requires_latest_real_create_request(work_setup, user_request, implicit_scope):
     module, repo, runtime = work_setup
@@ -533,7 +549,22 @@ async def test_standalone_formal_delivery_requires_latest_real_create_request(wo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("user_request", ["帮我写一稿", "请写正文", "能帮我写一稿吗", "能帮我写一稿吗？", "请写一篇关于生成式 AI 的短文", "写一稿，包含原话“先别生成”。", "请写正文，引用“如果明天下雨就取消”。", "写正文，但不要写成广告。"])
+@pytest.mark.parametrize(
+    "user_request",
+    [
+        "帮我写一稿",
+        "请写正文",
+        "能帮我写一稿吗",
+        "能帮我写一稿吗？",
+        "请写一篇关于生成式 AI 的短文",
+        "写一稿，包含原话“先别生成”。",
+        "请写正文，引用“如果明天下雨就取消”。",
+        "写正文，但不要写成广告。",
+        "请写一篇关于留住新访客的短文，语气轻松，300字左右。",
+        "请写正文，主题是“等待确认”，引用“不要生成任何内容给我”。",
+        "帮我写一稿，可以吗？",
+    ],
+)
 async def test_clear_creation_requests_do_not_require_another_confirmation(work_setup, user_request):
     module, repo, runtime = work_setup
     runtime.state["messages"].append(HumanMessage(id="explicit-create", content=user_request))
