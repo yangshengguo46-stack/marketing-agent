@@ -162,6 +162,7 @@ async def test_marketing_review_failure_is_durable_after_live_launch():
 
     row = {
         "id": "task-marketing-failure",
+        "next_run_at": "2026-10-01T12:00:00+00:00",
         "user_id": "user-1",
         "thread_id": "thread-bound",
         "context_mode": "reuse_thread",
@@ -1040,3 +1041,47 @@ async def test_malformed_launch_result_still_retains_active_slot():
 
     first_row_id = run_repo.created[0]["run_record_id"]
     assert run_repo.rows[first_row_id]["status"] == "running"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("serialized", [True, False])
+async def test_marketing_reclaim_uses_same_due_slot_despite_different_dispatch_times(serialized):
+    due = datetime(2026, 10, 1, 12, tzinfo=UTC)
+    row = {
+        "id": "task-marketing-retry",
+        "user_id": "user-1",
+        "thread_id": "thread-bound",
+        "context_mode": "reuse_thread",
+        "assistant_id": "lead_agent",
+        "prompt": "Review signals",
+        "marketing_binding_artifact_id": "binding-1",
+        "schedule_type": "cron",
+        "schedule_spec": {"cron": "0 12 * * *"},
+        "timezone": "UTC",
+        "status": "enabled",
+        "next_run_at": due.isoformat() if serialized else due,
+    }
+    calls = []
+
+    async def launch(**kwargs):
+        calls.append(kwargs)
+        return {"run_id": f"run-{len(calls)}", "thread_id": kwargs["thread_id"]}
+
+    async def blocked_review(**kwargs):
+        raise ValueError("provider unavailable")
+
+    for delay in (1, 20):
+        service = ScheduledTaskService(
+            task_repo=DummyTaskRepo([row]),
+            task_run_repo=DummyRunRepo(),
+            launch_run=launch,
+            marketing_review_runner=blocked_review,
+            poll_interval_seconds=5,
+            lease_seconds=120,
+            max_concurrent_runs=3,
+        )
+        await service.dispatch_task(row, now=due + timedelta(minutes=delay), trigger="scheduled")
+    assert len(calls) == 2
+    assert calls[0]["metadata"]["scheduled_task_run_id"] != calls[1]["metadata"]["scheduled_task_run_id"]
+    assert calls[0]["metadata"]["scheduled_for"] == "2026-10-01T12:00:00+00:00"
+    assert calls[1]["metadata"]["scheduled_for"] == "2026-10-01T12:00:00+00:00"

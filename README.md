@@ -1648,6 +1648,8 @@ Current MVP limits:
 
 Enable background polling with `config.yaml -> scheduler.enabled`. Manual trigger uses the same scheduled-task resource and execution path.
 
+Marketing signal schedules use a server-owned account binding and an existing thread. With a server-configured signal provider and account subject/audience facts, they read the bound scope, persist evidence-backed topic proposals, and notify that thread. Missing providers or subject facts produce explicit review blockers. Retries of the same due occurrence reuse the persisted review. Marketing schedules do not support manual triggers and cannot confirm directions or publish.
+
 ## Terminal Workbench (TUI)
 
 `deerflow` is a terminal-native workbench for people who live in the shell. It runs **embedded** over `DeerFlowClient` — no Gateway, frontend, nginx, or Docker required — while honoring the same `config.yaml`, checkpointer, skills, memory, MCP, and sandbox settings as the rest of DeerFlow.

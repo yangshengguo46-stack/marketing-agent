@@ -375,7 +375,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             from deerflow.marketing.proactive import LedgerMarketingRuntimeFactory
 
             if getattr(app.state, "incubation_ledger_repo", None) is not None:
-                app.state.marketing_runtime_factory = LedgerMarketingRuntimeFactory(app.state.incubation_ledger_repo)
+                app.state.marketing_runtime_factory = LedgerMarketingRuntimeFactory(
+                    app.state.incubation_ledger_repo,
+                    signal_provider=getattr(app.state, "marketing_signal_provider", None),
+                )
 
             if getattr(app.state, "scheduled_task_repo", None) is not None and getattr(app.state, "scheduled_task_run_repo", None) is not None:
                 scheduled_task_service = ScheduledTaskService(

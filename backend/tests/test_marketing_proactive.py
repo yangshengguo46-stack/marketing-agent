@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from app.gateway.routers import scheduled_tasks
 from deerflow.agent_work.position import PositionRef
+from deerflow.incubation.account_audience import AccountAudienceDecision, AccountAudienceRouteDraft, MarketingSubjectSnapshot
 from deerflow.incubation.contracts import ArtifactEnvelope, LogicalAccountRef, ProjectRef
 from deerflow.marketing.position import MarketingPositionBinding
 from deerflow.marketing.proactive import (
@@ -289,6 +290,7 @@ async def test_ledger_runtime_persists_blocked_review_receipt():
     )
     review = await runtime.run_signal_review(
         scheduled_run_metadata={
+            "scheduled_task_id": "task-1",
             "scheduled_task_run_id": "task-run-1",
             "thread_id": "thread-bound",
             "run_id": "run-1",
@@ -299,9 +301,14 @@ async def test_ledger_runtime_persists_blocked_review_receipt():
     assert review.limitations == ("signal_provider_not_configured",)
     assert ledger.saved[0].artifact_type == "signal_review_run"
 
+    runtime = await LedgerMarketingRuntimeFactory(ledger).from_binding_artifact(
+        binding_artifact_id=artifact.artifact_id,
+        owner_user_id="owner-1",
+    )
     replay = await runtime.run_signal_review(
         scheduled_run_metadata={
-            "scheduled_task_run_id": "task-run-1",
+            "scheduled_task_id": "task-1",
+            "scheduled_task_run_id": "task-run-2",
             "thread_id": "thread-bound",
             "run_id": "run-1",
             "scheduled_for": "2026-10-01T12:00:00+00:00",
@@ -309,3 +316,136 @@ async def test_ledger_runtime_persists_blocked_review_receipt():
     )
     assert replay == review
     assert len(ledger.saved) == 1
+
+
+@pytest.mark.asyncio
+async def test_configured_ledger_runtime_reads_bound_scope_persists_topics_and_reuses_occurrence():
+    project = ProjectRef(owner_user_id="owner-1", project_id="project-1")
+    account = LogicalAccountRef(owner_user_id="owner-1", project_id="project-1", logical_account_id="account-1")
+    due = datetime(2026, 10, 1, 12, tzinfo=UTC)
+    binding = _binding()
+    binding_artifact = ArtifactEnvelope.seal(
+        project=project,
+        logical_account=account,
+        artifact_type="marketing_position_binding",
+        version=1,
+        payload=binding.model_dump(mode="json", exclude={"binding_artifact_id"}),
+        parents=(),
+        created_at=due,
+        source_thread_id="thread-bound",
+        source_run_id="bootstrap",
+    )
+    subject = MarketingSubjectSnapshot(
+        subject_kind="user_business",
+        subject_expression="Creator training",
+        source_user_request="We offer creator training",
+        business_facts=("Creator training",),
+    )
+    route = AccountAudienceRouteDraft(
+        option_id="creators",
+        name="Creators",
+        business_role="training",
+        market_relationship="training",
+        account_objective="help creators",
+        payer_or_contracting_party="creators",
+        decision_makers="creators",
+        users_or_beneficiaries="creators",
+        target_people="creators",
+        target_need="training",
+        desired_action="learn",
+        market_scope="creator economy",
+        content_audience="new creators",
+        recurring_interest="creator training",
+        rationale="business scope",
+    )
+    audience = AccountAudienceDecision(
+        revision_number=1,
+        decision_status="resolved",
+        subject=subject,
+        route_options=(route,),
+        recommended_option_id="creators",
+        selected_option_id="creators",
+        choice_reason="one route",
+    )
+    audience_artifact = ArtifactEnvelope.seal(
+        project=project,
+        logical_account=account,
+        artifact_type="account_audience_decision",
+        version=1,
+        payload=audience.model_dump(mode="json"),
+        parents=(),
+        created_at=due,
+        source_thread_id="thread-bound",
+        source_run_id="bootstrap",
+    )
+
+    class Ledger:
+        def __init__(self):
+            self.artifacts = {item.artifact_id: item for item in (binding_artifact, audience_artifact)}
+            self.writes = []
+
+        async def get_artifact(self, artifact_id, *, owner_user_id):
+            item = self.artifacts.get(artifact_id)
+            return item if item and item.project.owner_user_id == owner_user_id else None
+
+        async def list_artifacts(self, project, *, logical_account=None, artifact_type=None):
+            return [item for item in self.artifacts.values() if item.project == project and item.logical_account == logical_account and (artifact_type is None or item.artifact_type == artifact_type)]
+
+        async def put_artifact(self, artifact):
+            self.writes.append(artifact)
+            self.artifacts[artifact.artifact_id] = artifact
+            return artifact
+
+    class Provider:
+        def __init__(self):
+            self.calls = []
+
+        async def read(self, *, window, scope):
+            self.calls.append((window, scope))
+            return [
+                {
+                    "signal_id": "training-1",
+                    "title": "Creator training demand",
+                    "summary": "Creators need training",
+                    "source_uri": "https://example.com/creator-training",
+                    "observed_at": due,
+                    "credibility": "high",
+                    "scope": "creator economy",
+                }
+            ]
+
+    ledger, provider = Ledger(), Provider()
+    metadata = {
+        "scheduled_task_id": "task-1",
+        "scheduled_task_run_id": "attempt-1",
+        "run_id": "run-1",
+        "thread_id": "thread-bound",
+        "scheduled_for": due.isoformat(),
+        "scope": ("forged prompt scope",),
+        "subject": {"subject_expression": "forged"},
+    }
+    runtime = await LedgerMarketingRuntimeFactory(ledger, signal_provider=provider).from_binding_artifact(
+        binding_artifact_id=binding_artifact.artifact_id,
+        owner_user_id="owner-1",
+    )
+    review = await runtime.run_signal_review(scheduled_run_metadata=metadata)
+    assert len(provider.calls) == 1
+    assert set(provider.calls[0][1]) == set(binding.signal_scope)
+    assert provider.calls[0][0].end == due
+    assert provider.calls[0][0].start == due - timedelta(hours=48)
+    assert len(review.topic_proposals) == 1
+    assert review.topic_proposals[0].content_audience == "new creators"
+    assert {item.artifact_type for item in ledger.writes} >= {"topic_proposal", "signal_review_run"}
+    receipt = next(item for item in ledger.writes if item.artifact_type == "signal_review_run")
+    assert receipt.payload == review.model_dump(mode="json")
+    write_count = len(ledger.writes)
+    # A recreated runtime and new attempt must reuse the durable occurrence.
+    runtime = await LedgerMarketingRuntimeFactory(ledger, signal_provider=provider).from_binding_artifact(
+        binding_artifact_id=binding_artifact.artifact_id,
+        owner_user_id="owner-1",
+    )
+    replay = await runtime.run_signal_review(scheduled_run_metadata={**metadata, "scheduled_task_run_id": "attempt-2", "run_id": "run-2"})
+    assert replay == review
+    assert len(provider.calls) == 1
+    assert len(ledger.writes) == write_count
+    assert next(item.artifact_id for item in ledger.writes if item.artifact_type == "signal_review_run") == receipt.artifact_id

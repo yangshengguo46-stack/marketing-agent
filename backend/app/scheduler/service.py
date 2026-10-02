@@ -20,6 +20,7 @@ from deerflow.persistence.scheduled_task_runs import ActiveScheduledRunConflict
 from deerflow.runtime import ConflictError, RunRecord
 from deerflow.scheduler.schedules import next_run_at
 from deerflow.utils.thread_id import validate_thread_id
+from deerflow.utils.time import coerce_iso
 
 logger = logging.getLogger(__name__)
 
@@ -258,6 +259,9 @@ class ScheduledTaskService:
             }
             binding_artifact_id = task.get("marketing_binding_artifact_id")
             if binding_artifact_id is not None:
+                scheduled_for = coerce_iso(task.get("next_run_at"))
+                if not scheduled_for:
+                    raise ValueError("marketing schedule is missing its due slot")
                 # These fields are server-derived from the claimed task row.
                 # They are intentionally absent for ordinary schedules so the
                 # existing scheduler contract remains byte-for-byte compatible
@@ -272,7 +276,7 @@ class ScheduledTaskService:
                         # retries; the marketing receipt derives its bounded
                         # window from this server-owned value instead of wall
                         # clock time.
-                        "scheduled_for": now.astimezone(UTC).isoformat(),
+                        "scheduled_for": scheduled_for,
                         SCHEDULER_PROVENANCE_KEY: SCHEDULER_PROVENANCE,
                         SCHEDULER_NON_INTERACTIVE_KEY: True,
                         "context": {"non_interactive": True},

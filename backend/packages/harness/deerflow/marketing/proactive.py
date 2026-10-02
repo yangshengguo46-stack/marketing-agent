@@ -8,7 +8,9 @@ signals.  This keeps prompts and schedule JSON from becoming a scope selector.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
+import json
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
@@ -16,10 +18,14 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from deerflow.agent_work.authority import RoleAuthority
+from deerflow.agent_work.meaning import ExpectedArtifact, RunMode, SpeechAct, build_interpretation_frame
 from deerflow.agent_work.position import PositionRef
+from deerflow.incubation.account_audience import select_current_account_audience
 from deerflow.incubation.contracts import ArtifactEnvelope, LogicalAccountRef, ProjectRef
-from deerflow.marketing.position import MarketingPositionBinding
-from deerflow.marketing.signals import SignalReviewRun, SignalWindow
+from deerflow.marketing.opportunities import review_marketing_signals
+from deerflow.marketing.position import MarketingPositionBinding, MarketingPositionRuntime
+from deerflow.marketing.signals import SignalProvider, SignalReviewRun, SignalWindow
 from deerflow.scheduler.schedules import next_run_at, normalize_cron_expression, validate_timezone
 
 FIXED_MARKETING_SIGNAL_REVIEW_PROMPT = (
@@ -66,15 +72,16 @@ class _LedgerMarketingReviewRuntime:
     """Concrete scheduler runtime backed by the incubation ledger.
 
     The Lead run remains the single user-visible executor.  This adapter seals
-    the bounded review receipt after the run is admitted; deployments may add a
-    signal provider later, while an unavailable provider produces an explicit,
-    persisted blocker instead of silently dropping the scheduled occurrence.
+    the bounded review receipt after the run is admitted. The provider is
+    injected by the server; subject and audience come from the scoped ledger.
+    An unavailable provider produces an explicit, persisted blocker.
     """
 
-    def __init__(self, *, binding_artifact: ArtifactEnvelope, binding: MarketingScheduleBinding, repository: Any) -> None:
+    def __init__(self, *, binding_artifact: ArtifactEnvelope, binding: MarketingScheduleBinding, repository: Any, signal_provider: SignalProvider | None = None) -> None:
         self._binding_artifact = binding_artifact
         self._schedule_binding = binding
         self._repository = repository
+        self._signal_provider = signal_provider
         # Minimal test/adaptor repositories may not expose get_artifact. Keep
         # same-process replays idempotent while the durable lookup below
         # handles retries across processes.
@@ -108,14 +115,62 @@ class _LedgerMarketingReviewRuntime:
             timezone="UTC",
             label="scheduled",
         )
-        run_id = str(scheduled_run_metadata["scheduled_task_run_id"])
+        # Neither dispatch time nor a fresh task/Lead run id identifies a due
+        # occurrence. Scope plus task and due slot survive lease reclamation.
+        task_id = scheduled_run_metadata.get("scheduled_task_id")
+        if not isinstance(task_id, str) or not task_id.strip():
+            raise ValueError("scheduled run is missing server metadata: scheduled_task_id")
+        identity = (self._binding_artifact.artifact_id, project.owner_user_id, task_id, end.isoformat())
+        run_id = "signal-review-" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
+        lister = getattr(self._repository, "list_artifacts", None)
+        known_artifacts = await lister(project, logical_account=logical_account) if lister is not None else []
+        for existing in (*known_artifacts, *self._review_artifacts.values()):
+            if existing.artifact_type == "signal_review_run" and existing.project == project and existing.logical_account == logical_account and existing.payload.get("run_id") == run_id:
+                return SignalReviewRun.model_validate(existing.payload)
+
         review = SignalReviewRun(
-            run_id=f"signal-review-{run_id}",
+            run_id=run_id,
             binding=position_binding,
             frame_artifact_id=self._binding_artifact.artifact_id,
             window=window,
             limitations=("signal_provider_not_configured",),
         )
+        if self._signal_provider is not None:
+            audience = select_current_account_audience(
+                [item for item in known_artifacts if item.project == project],
+                logical_account=logical_account,
+            )
+            if audience is None:
+                review = review.model_copy(update={"limitations": ("marketing_subject_not_configured",)})
+            else:
+                subject = audience.decision.subject
+                position_binding = position_binding.model_copy(
+                    update={
+                        "subject_artifact_ids": subject.basis_artifact_ids,
+                        "audience_artifact_id": audience.decision_artifact.artifact_id,
+                    }
+                )
+                authority = RoleAuthority(mission="review authorized marketing signals", writable_artifact_types=("topic_proposal",))
+                frame = build_interpretation_frame(
+                    source_message_ref=run_id,
+                    speech_act=SpeechAct.SIGNAL_REVIEW,
+                    run_mode=RunMode.SCHEDULED,
+                    position_ref=position_binding.position_ref,
+                    desired_outcome="Return evidence-backed topic proposals for user review",
+                    expected_artifact=ExpectedArtifact.TOPIC_PROPOSAL,
+                    authorization=authority,
+                    scope=self._schedule_binding.signal_scope,
+                )
+                review = await review_marketing_signals(
+                    runtime=MarketingPositionRuntime(binding=position_binding, authority=authority, repository=self._repository),
+                    frame=frame,
+                    window=window,
+                    provider=self._signal_provider,
+                    subject=subject,
+                    audience=audience.decision,
+                    repository=self._repository,
+                )
+                review = review.model_copy(update={"run_id": run_id})
         artifact = ArtifactEnvelope.seal(
             project=project,
             logical_account=logical_account,
@@ -145,8 +200,9 @@ class _LedgerMarketingReviewRuntime:
 class LedgerMarketingRuntimeFactory:
     """Build the production scheduler adapter from the owner-scoped ledger."""
 
-    def __init__(self, artifact_repository: Any) -> None:
+    def __init__(self, artifact_repository: Any, *, signal_provider: SignalProvider | None = None) -> None:
         self._artifact_repository = artifact_repository
+        self._signal_provider = signal_provider
 
     async def from_binding_artifact(self, *, binding_artifact_id: str, owner_user_id: str) -> _LedgerMarketingReviewRuntime:
         artifact = await self._artifact_repository.get_artifact(binding_artifact_id, owner_user_id=owner_user_id)
@@ -157,7 +213,7 @@ class LedgerMarketingRuntimeFactory:
             owner_user_id=owner_user_id,
             artifact_repository=self._artifact_repository,
         )
-        return _LedgerMarketingReviewRuntime(binding_artifact=artifact, binding=binding, repository=self._artifact_repository)
+        return _LedgerMarketingReviewRuntime(binding_artifact=artifact, binding=binding, repository=self._artifact_repository, signal_provider=self._signal_provider)
 
 
 def _artifact_value(artifact: Any, name: str, default: Any = None) -> Any:
