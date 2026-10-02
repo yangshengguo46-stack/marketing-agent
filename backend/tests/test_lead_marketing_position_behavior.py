@@ -515,14 +515,33 @@ async def test_natural_adoption_requires_unambiguous_successful_real_display(wor
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("user_request", ["先查资料", "不要写正文", "如果资料充分再写正文", "他说“请写正文”"])
-async def test_standalone_formal_delivery_requires_latest_real_create_request(work_setup, user_request):
+@pytest.mark.parametrize("user_request", ["先查资料", "不要写正文", "如果资料充分再写正文", "他说“请写正文”", "写正文了吗？", "生成式 AI 是什么？", "写正文，但先别生成。"])
+@pytest.mark.parametrize("implicit_scope", [False, True])
+async def test_standalone_formal_delivery_requires_latest_real_create_request(work_setup, user_request, implicit_scope):
     module, repo, runtime = work_setup
     runtime.state["messages"].append(HumanMessage(content=user_request))
     before = set(repo.artifacts)
+    before_scope = (set(repo.projects), set(repo.accounts))
+    # Invalid CREATE must fail before resolving or persisting any scope.
+    if implicit_scope:
+        runtime.context.pop("incubation_project_id", None)
+        runtime.context.pop("incubation_logical_account_id", None)
     with pytest.raises(ValueError, match="create request"):
         await marketing_loop_tool.ainvoke(authored_args(runtime))
     assert set(repo.artifacts) == before
+    assert (repo.projects, repo.accounts) == before_scope
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_request", ["帮我写一稿", "请写正文", "能帮我写一稿吗", "能帮我写一稿吗？", "请写一篇关于生成式 AI 的短文", "写一稿，包含原话“先别生成”。", "请写正文，引用“如果明天下雨就取消”。", "写正文，但不要写成广告。"])
+async def test_clear_creation_requests_do_not_require_another_confirmation(work_setup, user_request):
+    module, repo, runtime = work_setup
+    runtime.state["messages"].append(HumanMessage(id="explicit-create", content=user_request))
+    result = await marketing_loop_tool.ainvoke(authored_args(runtime))
+    kinds = {repo.artifacts[i].artifact_type for i in result["content_artifact_ids"]}
+    assert {"topic_brief", "message_plan", "draft_version"} <= kinds
+    frame = repo.artifacts[result["context"]["frame_artifact_id"]]
+    assert frame.payload["referents"]["create_user_message_ref"] == "explicit-create"
 
 
 async def delivered_work(runtime):

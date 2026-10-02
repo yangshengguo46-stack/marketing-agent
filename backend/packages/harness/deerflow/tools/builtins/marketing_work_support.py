@@ -122,8 +122,30 @@ def resolve_topic_approval(runtime: Runtime, work: Any, selected_id: str) -> dic
 
 def require_create_request(runtime: Runtime) -> dict[str, str]:
     index, message, text = latest_user(runtime)
-    if re.search(r"(?:如果|假如|要是|否则|除非)|\b(?:if|unless)\b", text, re.IGNORECASE):
-        raise ValueError("formal content requires a current explicit create request")
-    if not re.match(r"^(?:(?:请|请帮我|帮我|麻烦你|给我|现在|继续|先)\s*)?(?:写|起草|创作|生成|改写|完善|编辑)\S|^(?:please\s+)?(?:write|draft|create|revise|develop)\s+\S", text, re.IGNORECASE):
+    # Quoted source material is content to write about, not an instruction to
+    # stop or a conditional authorization. A wholly quoted command still cannot
+    # match the request grammar below.
+    intent = re.sub(r'“[^”]*”|「[^」]*」|『[^』]*』|《[^》]*》|‘[^’]*’|"[^"]*"|\'[^\']*\'', "引文", text)
+    action = r"(?:写|起草|创作|生成|改写|完善|编辑)"
+    target = r"(?:正文|文案|稿子|稿件|稿|初稿|草稿|短文|文章|内容|脚本|标题|开头|结尾|文字|引文)"
+    conditional = re.search(r"(?:如果|假如|要是|否则|除非)|\b(?:if|unless)\b", intent, re.IGNORECASE)
+    stop = re.search(
+        rf"(?:别|不要|不用|停止|暂停|先不|暂不)(?:再|继续|帮我|给我)?{action}(?:(?:这|那|该|任何|新)?{target})?(?:了|吧)?(?=$|[，。！？；,\n.!?;])"
+        r"|(?:^|[，。；,\n;])\s*(?:取消|停止|暂停)(?:这个请求|写作|创作|生成)?[。！.!]?\s*$"
+        r"|\b(?:do not|don't|stop|cancel)\s+(?:write|writing|draft|drafting|create|creating|generate|generating)\b",
+        intent,
+        re.IGNORECASE,
+    )
+    # Recognize a bounded imperative with a concrete writing object, optionally
+    # expressed as a polite question. Verb-like nouns and status suffixes cannot
+    # occupy the object slot (e.g. 生成式 AI, 写正文了吗).
+    first_clause = re.split(r"[，,。;；\n]", intent, maxsplit=1)[0].strip()
+    prefix = r"(?:(?:能不能|可不可以|能否|是否可以|可以|能)(?:帮我|给我|替我)?|请(?:帮我|给我)?|帮我|麻烦你(?:帮我)?|给我|现在|继续|先)?"
+    modifiers = r"(?:(?:[一二两三四五六七八九十0-9]+(?:篇|份|版|段|个|条)?|这(?:篇|份|版|段|个|条)|关于|围绕|针对)[^？?]*?)?"
+    chinese = re.fullmatch(rf"{prefix}\s*{action}\s*{modifiers}{target}(?:给我|即可|就好|吧|呀|啊)?(?:可以吗|好吗|行吗|吗|么)?[？?!！]?", first_clause)
+    english = re.fullmatch(
+        r"(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:write|draft|create|revise|develop)\s+(?:a |an |the |this |some )?[^?]+(?:draft|article|post|copy|text|script|paragraph|headline)[?！!]?$", first_clause, re.IGNORECASE
+    )
+    if conditional or stop or not (chinese or english):
         raise ValueError("formal content requires a current explicit create request")
     return {"create_user_message_ref": message_ref(message, index)}
