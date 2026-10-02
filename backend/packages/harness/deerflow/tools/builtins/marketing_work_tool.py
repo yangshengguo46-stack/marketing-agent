@@ -34,6 +34,7 @@ from deerflow.marketing.proactive import load_marketing_schedule_binding
 from deerflow.marketing.signals import LedgerSignalProvider, SignalEvidence, SignalRelevanceJudgment, SignalWindow
 from deerflow.tools.builtins.incubation_tool_support import create_content_intelligence_model, get_incubation_repository, runtime_context_text
 from deerflow.tools.builtins.marketing_position_tool import _latest_real_user_text, _position_ref, _scope, _user_subject
+from deerflow.tools.builtins.marketing_work_support import topic_receipt
 from deerflow.tools.types import Runtime
 
 WORK_TYPES = ("topic_proposal", "topic_brief", "message_plan", "base_draft", "creative_candidate", "creative_cold_read", "creative_comparison", "creative_developed_work")
@@ -231,6 +232,15 @@ async def read_marketing_work_tool(runtime: Runtime, window: SignalWindow | None
     work = await resolve_marketing_work(runtime, window=window, signal_scope=tuple(signal_scope or ()))
     if len(artifact_ids or []) > 24:
         raise ValueError("read at most 24 artifacts")
+    requested = [work.require(i) for i in (artifact_ids or [])]
+    proposal_receipts = []
+    for artifact in requested:
+        if artifact.artifact_type == "topic_proposal":
+            frames = [p.artifact_id for p in artifact.parents if p.artifact_type == "interpretation_frame"]
+            if len(frames) == 1:
+                proposal_receipts.append(topic_receipt(artifact, frames[0]))
+        elif artifact.artifact_type == "signal_review_refinement":
+            proposal_receipts.extend(artifact.payload.get("topic_proposal_receipts", []))
     available_names = {item if isinstance(item, str) else getattr(item, "name", "") for item in (runtime.tools or [])}
     return {
         "source_mode": "configured_search_and_ledger" if "web_search" in available_names else "stored_evidence_only",
@@ -241,7 +251,8 @@ async def read_marketing_work_tool(runtime: Runtime, window: SignalWindow | None
         "unknowns": [] if work.audience else ["audience"],
         "window": work.window.model_dump(mode="json"),
         "signals": [s.model_dump(mode="json") for s in await _signals(work)],
-        "artifacts": [work.require(i).model_dump(mode="json") for i in (artifact_ids or [])],
+        "artifacts": [artifact.model_dump(mode="json") for artifact in requested],
+        "topic_proposal_receipts": proposal_receipts,
         "baseline_receipt_id": work.baseline.artifact_id if work.baseline else None,
         "signal_limit": 64,
     }
@@ -317,19 +328,33 @@ async def review_marketing_signals_tool(runtime: Runtime, judgments: list[Signal
     scheduled = (runtime.context or {}).get("marketing_scheduled_review")
     if isinstance(scheduled, dict):
         parents.append(work.require(scheduled["binding_artifact_id"]))
+    proposals = await work.position.repository.list_artifacts(binding.project, logical_account=binding.logical_account, artifact_type="topic_proposal")
+    proposal_receipts = []
+    for proposal in result.topic_proposals:
+        matches = [a for a in proposals if a.payload == proposal.model_dump(mode="json") and result.frame_artifact_id in {p.artifact_id for p in a.parents}]
+        if len(matches) != 1:
+            raise ValueError("review topic proposal receipt is ambiguous")
+        proposal_receipts.append(topic_receipt(matches[0], result.frame_artifact_id))
+        parents.append(matches[0])
     artifact = ArtifactEnvelope.seal(
         project=binding.project,
         logical_account=binding.logical_account,
         artifact_type="signal_review_refinement",
         version=1,
-        payload={"review": result.model_dump(mode="json"), "review_method": "lead_qualitative", "scheduled_slot": scheduled, "baseline_receipt_id": work.baseline.artifact_id if work.baseline else None},
+        payload={
+            "topic_proposal_receipts": proposal_receipts,
+            "review": result.model_dump(mode="json"),
+            "review_method": "lead_qualitative",
+            "scheduled_slot": scheduled,
+            "baseline_receipt_id": work.baseline.artifact_id if work.baseline else None,
+        },
         parents=tuple(a.to_parent_ref() for a in parents),
         created_at=datetime.now(UTC),
         source_thread_id=runtime_context_text(runtime, "thread_id"),
         source_run_id=runtime_context_text(runtime, "run_id"),
     )
     stored = await work.position.repository.put_artifact(artifact)
-    return {"review": result.model_dump(mode="json"), "artifact_id": stored.artifact_id, "review_method": "lead_qualitative"}
+    return {"topic_proposal_receipts": proposal_receipts, "review": result.model_dump(mode="json"), "artifact_id": stored.artifact_id, "review_method": "lead_qualitative"}
 
 
 class IsolatedColdReader:

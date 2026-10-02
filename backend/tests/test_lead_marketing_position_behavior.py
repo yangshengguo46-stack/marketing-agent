@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 from importlib import import_module
 
 import pytest
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from deerflow.incubation.contracts import ArtifactEnvelope
 from deerflow.tools.builtins.marketing_loop_tool import marketing_loop_tool
@@ -193,6 +193,21 @@ async def test_native_creative_cold_reader_is_blind_and_revision_is_exact(work_s
             "developed_work_artifact_id": developed["artifact_id"],
         }
     )
+    chain = {repo.artifacts[i].artifact_type: repo.artifacts[i] for i in loop["content_artifact_ids"]}
+    assert {"topic_brief", "message_plan", "draft_version"}.issubset(chain)
+    assert chain["draft_version"].payload["text"] == revised
+    assert chain["topic_brief"].payload["question"] == "三秒"
+    assert chain["topic_brief"].payload["mechanism"] == "陌生人需要语境"
+    assert chain["message_plan"].payload["topic_title"] == "三秒"
+    assert chain["message_plan"].payload["point_of_view"] == revised.strip()
+    assert chain["message_plan"].artifact_id in {p.artifact_id for p in chain["draft_version"].parents}
+    assert chain["topic_brief"].artifact_id in {p.artifact_id for p in chain["message_plan"].parents}
+    content_frame = repo.artifacts[loop["context"]["frame_artifact_id"]]
+    assert developed["artifact_id"] in {p.artifact_id for p in content_frame.parents}
+    assert content_frame.artifact_id in {p.artifact_id for p in chain["content_reading"].parents}
+    assert loop["context"]["direction_artifact_id"] is None
+    assert loop["content_map_used"] is False
+    assert not any(a.artifact_type == "account_direction_version" for a in repo.artifacts.values())
     assert loop["draft"]["body"] == revised
     assert loop["evaluation"]["score"] is None
     stored = repo.artifacts[loop["authored_work_artifact_id"]]
@@ -395,3 +410,171 @@ async def test_after_due_collection_uses_supported_source_time_without_rewriting
     result = await module.review_marketing_signals_tool.ainvoke({"runtime": runtime, "judgments": [indirect_judgment(signal_id="undated")]})
     assert not result["review"]["topic_proposals"]
     assert "source_publication_time_unknown" in result["review"]["limitations"]
+
+
+def authored_args(runtime, **extra):
+    return {
+        "runtime": runtime,
+        "draft": {"title": "陌生人的三秒", "body": "第一次来到这里，先给人一句清楚的说明。", "call_to_action": "重读你的开场"},
+        "review": {"reasoning": "可见动作，有待验证", "strengths": ["具体"], "risks": ["没有效果数据"]},
+        **extra,
+    }
+
+
+async def show_review(module, runtime, *, second=False):
+    await record_indirect(module, runtime)
+    judgments = [indirect_judgment()]
+    if second:
+        await module.record_marketing_signals_tool.ainvoke(
+            {
+                "runtime": runtime,
+                "signals": [
+                    {
+                        "signal_id": "library",
+                        "title": "图书馆指引",
+                        "summary": "读者看不清指示，走错了入口。",
+                        "source_uri": "https://example.org/library",
+                        "observed_at": "2026-10-01T00:00:00Z",
+                        "source_published_at": "2026-10-01T00:00:00Z",
+                        "credibility": "high",
+                        "scope": "culture",
+                    }
+                ],
+            }
+        )
+        judgments.append(indirect_judgment(signal_id="library", evidence_quote="读者看不清指示，走错了入口。"))
+    runtime.state["messages"].append(AIMessage(content="", tool_calls=[{"id": "review-visible", "name": "review_marketing_signals", "args": {}}]))
+    message = await module.review_marketing_signals_tool.ainvoke(
+        {"name": "review_marketing_signals", "args": {"runtime": runtime, "window": _window(), "signal_scope": ["culture"], "judgments": judgments}, "id": "review-visible", "type": "tool_call"}
+    )
+    assert isinstance(message, ToolMessage)
+    output = json.loads(message.content)
+    receipts = output["topic_proposal_receipts"]
+    runtime.state["messages"].extend([message, AIMessage(id="shown-proposals", content="\n".join(f"{i}. **{r['title']}**" for i, r in enumerate(reversed(receipts), 1)))])
+    return list(reversed(receipts))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approval", ["采用这条，写正文", "用《博物馆入口改造》写正文", "采用第一条，写正文"])
+async def test_natural_topic_adoption_resolves_real_shown_receipt(work_setup, approval):
+    module, repo, runtime = work_setup
+    shown = await show_review(module, runtime)
+    runtime.state["messages"].append(HumanMessage(id="user-adopt", content=approval))
+    result = await marketing_loop_tool.ainvoke(authored_args(runtime, topic_proposal_artifact_id=shown[0]["artifact_id"]))
+    assert result["content_artifact_ids"]
+    frame = repo.artifacts[result["context"]["frame_artifact_id"]]
+    assert frame.payload["referents"]["approval_user_message_ref"] == "user-adopt"
+    assert frame.payload["referents"]["proposal_display_message_ref"] == "shown-proposals"
+    assert shown[0]["artifact_id"] in {p.artifact_id for p in frame.parents}
+
+
+@pytest.mark.asyncio
+async def test_natural_ordinal_uses_display_order_and_rejects_different_model_id(work_setup):
+    module, repo, runtime = work_setup
+    shown = await show_review(module, runtime, second=True)
+    runtime.state["messages"].append(HumanMessage(content="采用第二条，写正文"))
+    with pytest.raises(ValueError, match="approval"):
+        await marketing_loop_tool.ainvoke(authored_args(runtime, topic_proposal_artifact_id=shown[0]["artifact_id"]))
+    result = await marketing_loop_tool.ainvoke(authored_args(runtime, topic_proposal_artifact_id=shown[1]["artifact_id"]))
+    assert result["context"]["topic_proposal_artifact_id"] == shown[1]["artifact_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approval", ["不采用这条，写正文", "如果可行就采用这条，写正文", "他说“采用这条，写正文”", "先查一下天气", "采用这条，先别写正文"])
+async def test_natural_adoption_rejects_nonapproval_latest_messages(work_setup, approval):
+    module, repo, runtime = work_setup
+    shown = await show_review(module, runtime)
+    runtime.state["messages"].append(HumanMessage(content=approval))
+    before = set(repo.artifacts)
+    with pytest.raises(ValueError, match="approval"):
+        await marketing_loop_tool.ainvoke(authored_args(runtime, topic_proposal_artifact_id=shown[0]["artifact_id"]))
+    assert set(repo.artifacts) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["ambiguous", "missing_display", "failed_tool", "forged_hash", "missing_origin", "foreign_scope"])
+async def test_natural_adoption_requires_unambiguous_successful_real_display(work_setup, mode):
+    module, repo, runtime = work_setup
+    shown = await show_review(module, runtime, second=mode == "ambiguous")
+    if mode == "missing_display":
+        runtime.state["messages"][-1] = AIMessage(content="我已经完成研究。")
+    elif mode == "failed_tool":
+        runtime.state["messages"][-2] = runtime.state["messages"][-2].model_copy(update={"status": "error"})
+    elif mode == "forged_hash":
+        message = runtime.state["messages"][-2]
+        payload = json.loads(message.content)
+        payload["topic_proposal_receipts"][0]["content_sha256"] = "0" * 64
+        runtime.state["messages"][-2] = message.model_copy(update={"content": json.dumps(payload)})
+    elif mode == "missing_origin":
+        runtime.state["messages"].pop(-3)
+    elif mode == "foreign_scope":
+        runtime.context["marketing_position_id"] = "other-position"
+    runtime.state["messages"].append(HumanMessage(content="采用这条，写正文"))
+    with pytest.raises(ValueError, match="approval"):
+        await marketing_loop_tool.ainvoke(authored_args(runtime, topic_proposal_artifact_id=shown[0]["artifact_id"]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_request", ["先查资料", "不要写正文", "如果资料充分再写正文", "他说“请写正文”"])
+async def test_standalone_formal_delivery_requires_latest_real_create_request(work_setup, user_request):
+    module, repo, runtime = work_setup
+    runtime.state["messages"].append(HumanMessage(content=user_request))
+    before = set(repo.artifacts)
+    with pytest.raises(ValueError, match="create request"):
+        await marketing_loop_tool.ainvoke(authored_args(runtime))
+    assert set(repo.artifacts) == before
+
+
+async def delivered_work(runtime):
+    runtime.state["messages"].append(AIMessage(content="", tool_calls=[{"id": "delivered", "name": "run_marketing_loop", "args": {}}]))
+    message = await marketing_loop_tool.ainvoke({"name": "run_marketing_loop", "args": authored_args(runtime), "id": "delivered", "type": "tool_call"})
+    result = json.loads(message.content)
+    runtime.state["messages"].extend([message, AIMessage(content=f"{result['draft']['title']}\n{result['draft']['body']}")])
+    return result
+
+
+@pytest.mark.asyncio
+async def test_native_feedback_records_latest_user_words_without_new_draft(work_setup):
+    module, repo, runtime = work_setup
+    loop_module = import_module("deerflow.tools.builtins.marketing_loop_tool")
+    delivered = await delivered_work(runtime)
+    runtime.state["messages"].append(HumanMessage(id="feedback-user", content="  这版开头太慢，保留最后一句。\n"))
+    before = set(repo.artifacts)
+    result = await loop_module.record_marketing_feedback_tool.ainvoke({"runtime": runtime, "authored_work_artifact_id": delivered["authored_work_artifact_id"]})
+    added = [repo.artifacts[i] for i in set(repo.artifacts) - before]
+    assert [a.artifact_type for a in added] == ["marketing_feedback"]
+    feedback = repo.artifacts[result["artifact_id"]]
+    assert feedback.payload["source_user_text"] == "  这版开头太慢，保留最后一句。\n"
+    assert feedback.payload["run_id"] == delivered["run_id"]
+    assert feedback.payload["feedback_kind"] == "user_observation"
+    assert "qualitative_review" not in feedback.payload
+    assert {delivered["authored_work_artifact_id"], delivered["context"]["frame_artifact_id"], *delivered["context"]["subject_artifact_ids"]}.issubset({p.artifact_id for p in feedback.parents})
+    assert "feedback" not in loop_module.record_marketing_feedback_tool.tool_call_schema.model_json_schema()["properties"]
+    replay = await loop_module.record_marketing_feedback_tool.ainvoke({"runtime": runtime, "authored_work_artifact_id": delivered["authored_work_artifact_id"]})
+    assert replay["artifact_id"] == result["artifact_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["unrelated", "not_delivered", "background", "foreign_work"])
+async def test_native_feedback_requires_real_delivered_work_and_current_user(work_setup, mode):
+    module, repo, runtime = work_setup
+    loop_module = import_module("deerflow.tools.builtins.marketing_loop_tool")
+    delivered = await delivered_work(runtime)
+    if mode == "not_delivered":
+        runtime.state["messages"].pop(-2)
+    if mode == "background":
+        runtime.context["non_interactive"] = True
+    if mode == "foreign_work":
+        runtime.context["marketing_position_id"] = "other-position"
+    runtime.state["messages"].append(HumanMessage(content="今天什么天气？" if mode == "unrelated" else "这版开头很好，保留。"))
+    before = set(repo.artifacts)
+    with pytest.raises(ValueError):
+        await loop_module.record_marketing_feedback_tool.ainvoke({"runtime": runtime, "authored_work_artifact_id": delivered["authored_work_artifact_id"]})
+    assert set(repo.artifacts) == before
+
+
+def test_native_feedback_is_registered_without_model_supplied_feedback_text():
+    from deerflow.tools.tools import BUILTIN_TOOLS
+
+    feedback = next(t for t in BUILTIN_TOOLS if t.name == "record_marketing_feedback")
+    assert set(feedback.tool_call_schema.model_json_schema()["properties"]) == {"authored_work_artifact_id"}

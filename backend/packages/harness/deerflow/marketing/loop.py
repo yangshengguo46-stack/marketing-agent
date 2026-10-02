@@ -326,6 +326,7 @@ class MarketingLoop:
         repository: MarketingArtifactRepository | None = None,
         content_bundle: ContentIntelligenceBundle | None = None,
         delivery: ShootingDelivery | None = None,
+        authored_opportunity: ContentOpportunity | None = None,
         _test_only_legacy: bool = False,
     ) -> None:
         self.business = business
@@ -337,6 +338,7 @@ class MarketingLoop:
         self.repository = repository
         self.content_bundle = content_bundle
         self.delivery = delivery
+        self.authored_opportunity = authored_opportunity
         self._test_only_legacy = _test_only_legacy
 
     @classmethod
@@ -417,7 +419,8 @@ class MarketingLoop:
         if map_promise:
             opportunities = tuple(opportunity.model_copy(update={"rationale": f"{opportunity.rationale} 内容地图提示：{map_promise}。"}) for opportunity in opportunities)
 
-        opportunity = opportunities[0]
+        opportunity = self.authored_opportunity or opportunities[0]
+        opportunities = (opportunity, *opportunities[1:])
         topic_proposal_artifact = artifacts.get(run_context.topic_proposal_artifact_id) if run_context.topic_proposal_artifact_id else None
         if topic_proposal_artifact is not None:
             proposal = TopicProposal.model_validate(topic_proposal_artifact.payload)
@@ -452,7 +455,7 @@ class MarketingLoop:
         resolved_feedback = None if feedback is None else MarketingFeedback.model_validate(feedback)
         content_artifact_ids: tuple[str, ...] = ()
         feedback_artifact_id: str | None = None
-        if any(artifact_id is not None for artifact_id in (run_context.direction_artifact_id, run_context.launch_plan_artifact_id, run_context.topic_proposal_artifact_id)):
+        if InterpretationFrame.model_validate(artifacts[run_context.frame_artifact_id].payload).expected_artifact.value in {"topic_brief", "message_plan", "base_draft"}:
             sealed = await self._seal_content_lineage(
                 context=run_context,
                 artifacts=artifacts,
@@ -580,7 +583,9 @@ class MarketingLoop:
             raise ValueError("marketing frame position does not match binding")
         if frame_artifact.logical_account != binding.logical_account:
             raise ValueError("marketing frame account does not match binding")
-        content_lineage_requested = any(artifact_id is not None for artifact_id in (context.direction_artifact_id, context.launch_plan_artifact_id, context.topic_proposal_artifact_id))
+        content_lineage_requested = frame.expected_artifact.value in {"topic_brief", "message_plan", "base_draft"} or any(
+            artifact_id is not None for artifact_id in (context.direction_artifact_id, context.launch_plan_artifact_id, context.topic_proposal_artifact_id)
+        )
         if content_lineage_requested:
             if frame.speech_act.value not in {"create", "revise", "approve"}:
                 raise ValueError("marketing frame speech act cannot produce content lineage")

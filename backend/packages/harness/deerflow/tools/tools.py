@@ -24,6 +24,7 @@ from deerflow.tools.builtins import (
     plan_account_launch_tool,
     present_file_tool,
     propose_account_direction_tool,
+    record_marketing_feedback_tool,
     review_skill_package,
     task_tool,
     verify_business_term_tool,
@@ -52,6 +53,7 @@ BUILTIN_TOOLS = [
     review_skill_package,
     manage_user_profile_tool,
     marketing_loop_tool,
+    record_marketing_feedback_tool,
     bootstrap_marketing_position_tool,
 ]
 

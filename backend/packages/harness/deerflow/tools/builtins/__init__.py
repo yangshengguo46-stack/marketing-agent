@@ -10,7 +10,7 @@ from .douyin_benchmark_tool import (
 )
 from .host_product_tool import inspect_agent_product_profile_tool
 from .list_uploaded_files_tool import list_uploaded_files
-from .marketing_loop_tool import marketing_loop_tool
+from .marketing_loop_tool import marketing_loop_tool, record_marketing_feedback_tool
 from .marketing_position_tool import bootstrap_marketing_position_tool
 from .marketing_work_tool import MARKETING_WORK_TOOLS
 from .present_file_tool import present_file_tool
@@ -43,6 +43,7 @@ __all__ = [
     "task_tool",
     "list_uploaded_files",
     "marketing_loop_tool",
+    "record_marketing_feedback_tool",
     "MARKETING_WORK_TOOLS",
     "bootstrap_marketing_position_tool",
     "manage_user_profile_tool",

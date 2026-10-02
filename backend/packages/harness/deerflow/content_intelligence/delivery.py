@@ -6,7 +6,7 @@ import re
 from typing import Annotated, Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, StringConstraints, field_validator, model_validator
 
 from deerflow.content_intelligence.analyzer import _invoke_structured
 from deerflow.content_intelligence.contracts import (
@@ -107,7 +107,7 @@ class MessagePlan(ContractModel):
 class BaseDraft(ContractModel):
     draft_id: NonEmptyStr
     message_plan_id: NonEmptyStr
-    text: NonEmptyStr
+    text: Annotated[str, StringConstraints(strip_whitespace=False, min_length=1, pattern=r"\S")]
 
 
 class ShootingDelivery(ContractModel):

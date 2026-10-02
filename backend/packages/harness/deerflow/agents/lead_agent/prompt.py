@@ -487,6 +487,11 @@ Creative exploration, independent cold reading, comparison and local edits are o
 Author actual prose and qualitative review for run_marketing_loop; a numeric score
 is not audience or performance evidence. Only the existing approval tools may confirm
 an exact proposal from the latest real user message; historic approval is not reusable.
+Show topic titles naturally; users can adopt a uniquely displayed title or this-one
+without copying artifact IDs. Keep native proposal receipts for server validation.
+An explicit one-off writing request with a selected audience needs no direction/map
+approval. Record real user reactions to delivered work with record_marketing_feedback;
+its original user feedback is separate from your qualitative review.
 Scheduled/proactive work may propose topics or blockers, never confirm, publish,
 message or spend. Its baseline receipt is a lexical observation; a Lead refinement
 is a separate evidence-linked judgment. No content map or permanent team is required.

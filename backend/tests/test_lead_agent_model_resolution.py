@@ -565,7 +565,10 @@ def test_scheduled_marketing_lead_has_only_review_and_readonly_search_capabiliti
     monkeypatch.setattr(
         tools_module,
         "get_available_tools",
-        lambda **kwargs: [_named_tool(name) for name in ("ask_clarification", "bash", "publish_video", "confirm_account_direction", "read_marketing_work", "review_marketing_signals", "record_marketing_signals", "web_search", "web_fetch")],
+        lambda **kwargs: [
+            _named_tool(name)
+            for name in ("ask_clarification", "bash", "publish_video", "confirm_account_direction", "record_marketing_feedback", "read_marketing_work", "review_marketing_signals", "record_marketing_signals", "web_search", "web_fetch")
+        ],
     )
     monkeypatch.setattr(lead_agent_module, "build_middlewares", lambda config, model_name, agent_name=None, **kwargs: [])
     monkeypatch.setattr(lead_agent_module, "create_chat_model", lambda **kwargs: object())
