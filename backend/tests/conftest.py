@@ -17,6 +17,9 @@ import pytest
 # Make 'app' and 'deerflow' importable from any working directory
 sys.path.insert(0, str(Path(__file__).parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+# tests is now a package so canonical fixtures can be imported. Preserve the
+# existing top-level helper imports that pytest previously made discoverable.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 # Break the circular import chain that exists in production code:
 #   deerflow.subagents.__init__

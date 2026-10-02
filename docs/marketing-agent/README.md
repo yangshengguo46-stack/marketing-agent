@@ -1,29 +1,26 @@
-# Marketing Agent 第一条闭环
+# DeerFlow 原生营销岗位
 
-营销 Agent 作为 DeerFlow 内的独立部门运行。`deerflow.marketing.MarketingLoop` 只负责业务顺序：
+营销能力由同一个 Lead 按当前任务调用。工作语义、服务端账号绑定、事实和审批回执约束保存与执行；
+起号、信号复盘、创作探索、一次性正文和反馈都不是固定入门流水线。
 
-1. 从 `BusinessContextAdapter` 读取业务基点；
-2. 从 `AudienceAdapter` 读取目标受众；
-3. 从 `TrendAdapter` 感知外部热点、素材或趋势；
-4. 形成 `ContentOpportunity`；
-5. 通过 `ContentGenerator` 产出草稿；
-6. 通过 `ContentEvaluator` 评估；
-7. 通过 `FeedbackStore` 记录反馈。
+完整使用、调度接入、恢复和评估说明见 [原生营销岗位指南](MARKETING_POSITION_AGENT.md)。
 
-业务、受众、外部趋势、生成、评估和反馈都是可替换适配器。默认输入适配器让链路在没有网络和模型凭据时也能跑通；接入真实能力时只替换对应适配器，不改变闭环编排。
+- 首轮起号可只交付临时判断，受众、预算、渠道和效果保持未知；系统自我营销只读取 `HostProductProfile`。
+- 明确保存产生待确认方向提案；真实用户选择才产生确认版本。
+- 外部材料保存为来源证据，相关性判断与受众效果分开；选题采用要有实际展示和原生回执。
+- 创意路线、短样本、独立盲读和局部编辑均可选。正式正文保存 Lead 提交的原文，真实用户反馈另存。
+- 后台复盘复用现有 scheduler，默认读取存储证据；可配置网页/搜索能力，无自动跨平台热点采集器。
 
-第六版 `ContentWorldView` 可以作为 `content_map` 传入。它只给机会附加 `content_root` 和 `editorial_promise` 提示，不是必需输入，也不会阻断运行。
+`MarketingLoop` 是内容交付能力接缝。生产原生工具使用作者正文和定性评审；类的默认生成器、数值检查和
+内存反馈适配器只供显式测试/演示，不代表真实模型能力、受众反馈或传播效果。
 
-Lead 原生工具名是 `run_marketing_loop`。后端单测运行方式：
+离线结构评估入口：
 
 ```bash
 cd backend
-PYTHONPATH=packages/harness uv run pytest tests/test_marketing_loop.py -q
+PYTHONPATH=packages/harness uv run pytest tests/evals/test_marketing_position_evals.py -q
 ```
 
 
-## Position and work semantics
-
-当前 `MarketingLoop` 是 DeerFlow 原生营销岗位的能力接缝：它编排业务、受众、趋势、内容和反馈能力，但不承担 Lead 的身份判断、组织权限或用户意图解释。营销系统起号时，系统自身的主体事实必须来自服务端维护的产品资料；用户业务场景只使用用户文本中明确给出的事实，受众、预算、渠道和效果等未提供的信息保持未知。
-
-下一层是 Work/Meaning 语义与持久化岗位方向。它会把“怎么起号”解释为一次 `account_start` 工作，并交付可检查的 `direction_proposal`；确认后再持久化岗位方向和后续产物谱系。这是同一个 Lead 的工作语义与持久状态，不是再造一个营销大脑，也不是给现有闭环增加固定入门阶段。
+实现计划与设计见 [实施计划](../superpowers/plans/2026-10-01-marketing-position-agent.md) 和
+[设计](../superpowers/specs/2026-10-01-marketing-position-agent-design.md)。

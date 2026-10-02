@@ -2752,3 +2752,19 @@ Token。业务仍为部分通过：两份回答都推断了用户未提供的经
 脑已经验收。详见 `audits/A149-generic-account-incubation-skill.md` 与
 `evidence/a149-generic-account-incubation-skill-2026-08-24.json`。正式后端非 live 全量回归为
 `12679 passed, 76 skipped, 19 warnings in 511.17s`，退出码为 `0`。
+
+## 原生营销岗位的复用与替换决定（2026-10-02）
+
+复用现有 `ArtifactEnvelope`、owner/project/logical-account 台账、`AccountDirectionProposal -> AccountDirectionVersion`、
+`TopicBrief -> MessagePlan -> draft_version(stage=base)`，以及 Gateway/RunManager/scheduler 正常派发、租约和恢复。
+工作帧与岗位引用增补来源/权限投影，不建立第二台账或组织后台。内容地图可选；未确认方向的一次性正文仍保存
+同一正式链，内部候选地图不是入门审批门。
+
+原生 `run_marketing_loop` 使用作者正文和定性评审，替代生产默认演示生成器/非空分数；演示适配器只显式供测试。
+真实用户反馈另存 `marketing_feedback`，不复用模型评审冒充反馈。自我营销沿用服务端 `HostProductProfile`，
+不复用用户业务作为产品事实。方向/选题确认复用具体工件和真实用户回执，不从摘要或模型陈述取得授权。
+
+后台默认复用存储 `signal_evidence`，配置网页/搜索可补证据；不复活旧全网采集器、A132 全局探针、强制孵化
+流水线、自动跨平台热点服务或未验收发布能力。词面基线 `signal_review_run` 和 Lead 定性
+`signal_review_refinement` 分开保存，不自动改写已确认业务事实或互相覆盖。组织只保留引用接口。
+详见 [使用与验证指南](../marketing-agent/MARKETING_POSITION_AGENT.md)。离线结果不能替代真实模型/采用评估。

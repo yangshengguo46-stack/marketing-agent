@@ -249,6 +249,9 @@ Direct pytest collection or execution of `tests/test_client_live.py` remains
 skipped unless `DEER_FLOW_RUN_LIVE_TESTS=1` is set. Do not add that opt-in to
 default CI workflows.
 
+Native marketing structural eval: `PYTHONPATH=packages/harness uv run pytest tests/evals/test_marketing_position_evals.py -q`.
+It imports the single `tests.fixtures.marketing_position_cases.MARKETING_POSITION_CASES`, uses real native tools and SQLite parents, and scripts only model boundaries. Bootstrap and authored delivery run through the actual Agent graph; these tests do not prove live tool choice, creative quality or user adoption. Report fields and operational setup live in [the marketing guide](../docs/marketing-agent/MARKETING_POSITION_AGENT.md). `tests` is a package for canonical fixtures; conftest also preserves `tests/` on the import path for existing top-level `support`, `_router_auth_helpers`, and `_agent_e2e_helpers` imports. Do not remove that compatibility or bypass collection failures.
+
 ### Running the Full Application
 
 From the **project root** directory:
