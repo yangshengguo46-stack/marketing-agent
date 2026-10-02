@@ -109,7 +109,11 @@ def _context() -> tuple[MarketingRunContext, MemoryRepository]:
 
 
 def _loop(repository: MemoryRepository) -> MarketingLoop:
+    from deerflow.marketing.loop import DefaultContentEvaluator, DefaultContentGenerator
+
     return MarketingLoop(
+        generator=DefaultContentGenerator(),
+        evaluator=DefaultContentEvaluator(),
         business=InputBusinessContextAdapter({"name": "直播机构", "promise": "帮助新主播稳定开播"}),
         audience=InputAudienceAdapter({"primary": "新主播", "need": "直播开场和留存"}),
         trends=InputTrendAdapter([{"title": "直播开场", "signal": "新主播关注开场"}]),
@@ -197,6 +201,7 @@ async def test_confirmed_direction_keeps_optional_map_annotation_non_blocking_an
         source_thread_id="thread-1",
         source_run_id="direction",
     )
+    repository.artifacts[proposal_parent.artifact_id] = proposal_parent
     repository.artifacts[direction_artifact.artifact_id] = direction_artifact
     binding = context.binding.model_copy(update={"direction_artifact_id": direction_artifact.artifact_id})
     directed = context.model_copy(update={"binding": binding, "direction_artifact_id": direction_artifact.artifact_id})
@@ -412,25 +417,9 @@ def _runtime() -> ToolRuntime:
     )
 
 
-@pytest.mark.asyncio
-async def test_native_tool_uses_server_repository_and_rejects_forged_scope(monkeypatch: pytest.MonkeyPatch) -> None:
-    context, repository = _context()
-    import importlib
+def test_native_tool_rejects_legacy_model_scope_schema() -> None:
+    from deerflow.tools.builtins.marketing_loop_tool import marketing_loop_tool
 
-    tool_module = importlib.import_module("deerflow.tools.builtins.marketing_loop_tool")
-    monkeypatch.setattr(tool_module, "get_incubation_repository", lambda: repository)
-    kwargs = {
-        "context": context.model_dump(mode="json"),
-        "business": {"name": "直播机构", "promise": "帮助新主播稳定开播"},
-        "audience": {"primary": "新主播", "need": "直播开场和留存"},
-        "trends": [{"title": "直播开场", "signal": "新主播关注开场"}],
-        "runtime": _runtime(),
-    }
-    result = await tool_module._run_marketing_loop(**kwargs)
-    assert result["content_artifact_ids"]
-
-    forged_project = PROJECT.model_copy(update={"project_id": "other-project"})
-    forged_account = ACCOUNT.model_copy(update={"project_id": "other-project"})
-    forged = context.model_copy(update={"binding": context.binding.model_copy(update={"project": forged_project, "logical_account": forged_account})})
-    with pytest.raises(ValueError, match="outside the authenticated runtime scope"):
-        await tool_module._run_marketing_loop(**{**kwargs, "context": forged.model_dump(mode="json")})
+    properties = marketing_loop_tool.tool_call_schema.model_json_schema()["properties"]
+    assert not {"context", "business", "audience", "trends"}.intersection(properties)
+    assert {"draft", "review"}.issubset(properties)

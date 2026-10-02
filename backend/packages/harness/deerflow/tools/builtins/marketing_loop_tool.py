@@ -1,80 +1,116 @@
-"""Lead tool for running one concrete marketing loop."""
+"""Commit Lead-authored work through the native marketing content lifecycle."""
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from datetime import UTC, datetime
 
-from langchain_core.tools import InjectedToolArg, StructuredTool
-from pydantic import BaseModel, Field
+from langchain_core.tools import tool
+from pydantic import BaseModel, ConfigDict, Field
 
-from deerflow.marketing import (
-    InputAudienceAdapter,
-    InputBusinessContextAdapter,
-    InputTrendAdapter,
-    MarketingLoop,
-    MarketingRunContext,
-)
-from deerflow.tools.builtins.incubation_tool_support import get_incubation_repository, runtime_context_text
+from deerflow.agent_work.meaning import SpeechAct
+from deerflow.incubation.contracts import ArtifactEnvelope
+from deerflow.marketing import InputAudienceAdapter, InputBusinessContextAdapter, InputTrendAdapter, MarketingLoop, MarketingRunContext
+from deerflow.marketing.loop import ContentDraft, ContentEvaluation
+from deerflow.tools.builtins.marketing_position_tool import _latest_real_user_text
+from deerflow.tools.builtins.marketing_work_tool import resolve_marketing_work
 from deerflow.tools.types import Runtime
 
 
-class _MarketingLoopInput(BaseModel):
-    context: dict[str, Any] = Field(description="Bound marketing position context and exact artifact receipts")
-    business: dict[str, Any] = Field(description="Business base facts; at least name and promise")
-    audience: dict[str, Any] = Field(description="Audience facts; at least primary and need")
-    trends: list[dict[str, Any]] = Field(default_factory=list, description="Observed external trend/material signals")
-    content_map: dict[str, Any] | None = Field(default=None, description="Optional v6 content-map hint")
-    feedback: dict[str, Any] | None = Field(default=None, description="Optional rating (+1/-1) and comment")
+class QualitativeReview(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    reasoning: str = Field(min_length=1, max_length=8000)
+    strengths: list[str] = Field(max_length=24)
+    risks: list[str] = Field(max_length=24)
 
 
-async def _run_marketing_loop(
-    context: dict[str, Any],
-    business: dict[str, Any],
-    audience: dict[str, Any],
-    trends: list[dict[str, Any]] | None = None,
-    content_map: dict[str, Any] | None = None,
-    feedback: dict[str, Any] | None = None,
-    runtime: Annotated[Runtime, InjectedToolArg] = None,
-) -> dict[str, Any]:
-    if runtime is None:
-        raise ValueError("marketing loop requires an authenticated runtime scope")
-    run_context = MarketingRunContext.model_validate(context)
-    owner_user_id = runtime_context_text(runtime, "user_id")
-    project_id = runtime_context_text(runtime, "incubation_project_id")
-    logical_account_id = runtime_context_text(runtime, "incubation_logical_account_id")
-    position_id = runtime_context_text(runtime, "marketing_position_id")
-    if owner_user_id is None or project_id is None or logical_account_id is None or position_id is None:
-        raise ValueError("marketing loop requires a server-owned project, account, and position scope")
-    if run_context.binding.project.owner_user_id != owner_user_id or run_context.binding.project.project_id != project_id:
-        raise ValueError("marketing loop context project is outside the authenticated runtime scope")
-    if run_context.binding.logical_account.logical_account_id != logical_account_id:
-        raise ValueError("marketing loop context account is outside the authenticated runtime scope")
-    if run_context.binding.position_ref.position_id != position_id:
-        raise ValueError("marketing loop context position is outside the authenticated runtime scope")
-    repository = get_incubation_repository()
-    if repository is None:
-        raise ValueError("marketing loop requires an available artifact repository")
-    loop = MarketingLoop(
-        business=InputBusinessContextAdapter(business),
-        audience=InputAudienceAdapter(audience),
-        trends=InputTrendAdapter(trends or []),
-        repository=repository,
+class _AuthoredDraft:
+    def __init__(self, draft):
+        self.draft = draft
+
+    async def generate(self, **kwargs):
+        return self.draft
+
+
+class _AuthoredReview:
+    def __init__(self, review):
+        self.review = review
+
+    async def evaluate(self, **kwargs):
+        return ContentEvaluation(score=None, strengths=tuple(self.review.strengths), risks=tuple(self.review.risks), reasoning=self.review.reasoning, review_method="lead_qualitative")
+
+
+@tool("run_marketing_loop")
+async def marketing_loop_tool(runtime: Runtime, draft: ContentDraft, review: QualitativeReview, topic_proposal_artifact_id: str | None = None, developed_work_artifact_id: str | None = None) -> dict:
+    """Save authored prose and qualitative review under server-resolved facts.
+
+    Optional developed work must match draft body exactly. A topic proposal
+    requires the latest user message '批准选题 <artifact_id>' (or
+    'approve topic <artifact_id>'). Never publishes or confirms direction.
+    """
+    work = await resolve_marketing_work(runtime, speech_act=SpeechAct.CREATE, objective="Save authored content and qualitative review")
+    binding = work.position.binding
+    route = work.audience.selected_route() if work.audience else None
+    if route is None:
+        raise ValueError("content delivery requires a selected audience route")
+    parents = [work.require(i) for i in binding.subject_artifact_ids]
+    parents.append(work.require(binding.audience_artifact_id, "account_audience_decision"))
+    if binding.direction_artifact_id:
+        parents.append(work.require(binding.direction_artifact_id, "account_direction_version"))
+    frame = work.frame
+    if topic_proposal_artifact_id:
+        proposal = work.require(topic_proposal_artifact_id, "topic_proposal")
+        user_text = _latest_real_user_text(runtime)
+        if user_text not in {f"批准选题 {topic_proposal_artifact_id}", f"approve topic {topic_proposal_artifact_id}"}:
+            raise ValueError("topic proposal requires exact latest user approval")
+        frame = frame.model_copy(update={"speech_act": SpeechAct.APPROVE, "status": "confirmed", "referents": {"approved_topic_proposal": topic_proposal_artifact_id}})
+        parents.append(proposal)
+    if developed_work_artifact_id:
+        from deerflow.marketing.creative import _context
+
+        creative = await _context(work.position, work.frame, "creative_developed_work")
+        developed = creative.creative_parent(developed_work_artifact_id, "creative_developed_work")
+        if draft.body != developed.payload["developed_work"]["revised_sample"]:
+            raise ValueError("draft must preserve selected developed work exactly")
+        parents.append(developed)
+    frame_artifact = ArtifactEnvelope.seal(
+        project=binding.project,
+        logical_account=binding.logical_account,
+        artifact_type="interpretation_frame",
+        version=frame.revision,
+        payload=frame.model_dump(mode="json"),
+        parents=tuple({a.artifact_id: a.to_parent_ref() for a in parents}.values()),
+        created_at=datetime.now(UTC),
+        source_thread_id=frame.source_message_ref[:64],
+        source_run_id=frame.frame_id,
     )
-    result = await loop.run(context=run_context, content_map=content_map, feedback=feedback)
-    return result.model_dump(mode="json")
-
-
-marketing_loop_tool = StructuredTool.from_function(
-    name="run_marketing_loop",
-    description=(
-        "Run one business-first marketing loop: read business and audience facts, "
-        "sense supplied external trend/material signals, form content opportunities, "
-        "draft, evaluate, and optionally record feedback. The v6 content map is an "
-        "optional opportunity hint, never a required gate."
-    ),
-    coroutine=_run_marketing_loop,
-    args_schema=_MarketingLoopInput,
-)
+    await work.position.repository.put_artifact(frame_artifact)
+    context = MarketingRunContext(
+        binding=binding, frame_artifact_id=frame_artifact.artifact_id, subject_artifact_ids=binding.subject_artifact_ids, direction_artifact_id=binding.direction_artifact_id, topic_proposal_artifact_id=topic_proposal_artifact_id
+    )
+    loop = MarketingLoop(
+        business=InputBusinessContextAdapter({"name": work.subject.subject_expression, "promise": "; ".join(work.subject.business_facts), "evidence": work.subject.business_facts}),
+        audience=InputAudienceAdapter({"primary": route.content_audience, "need": route.target_need}),
+        trends=InputTrendAdapter([]),
+        generator=_AuthoredDraft(draft),
+        evaluator=_AuthoredReview(review),
+        repository=work.position.repository,
+    )
+    result = await loop.run(context=context)
+    outputs = await work.position.repository.list_artifacts(binding.project, logical_account=binding.logical_account)
+    parents.extend(a for a in outputs if a.artifact_id in result.content_artifact_ids)
+    receipt = ArtifactEnvelope.seal(
+        project=binding.project,
+        logical_account=binding.logical_account,
+        artifact_type="marketing_authored_work",
+        version=1,
+        payload={"run": result.model_dump(mode="json"), "qualitative_review": review.model_dump(mode="json")},
+        parents=tuple({a.artifact_id: a.to_parent_ref() for a in [frame_artifact, *parents]}.values()),
+        created_at=datetime.now(UTC),
+        source_thread_id=frame.source_message_ref[:64],
+        source_run_id=result.run_id,
+    )
+    await work.position.repository.put_artifact(receipt)
+    return {**result.model_dump(mode="json"), "authored_work_artifact_id": receipt.artifact_id}
 
 
 __all__ = ["marketing_loop_tool"]

@@ -7,9 +7,9 @@ They never promote a comparison into formal content or a confirmed direction.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any, Protocol
+from typing import Annotated, Any, Protocol
 
-from pydantic import Field, model_validator
+from pydantic import Field, StringConstraints, model_validator
 
 from deerflow.agent_work.meaning import InterpretationFrame, RunMode, SpeechAct
 from deerflow.incubation.contracts import ArtifactEnvelope, IncubationContract, NonEmptyStr
@@ -29,7 +29,7 @@ class CandidateSample(IncubationContract):
     candidate_id: NonEmptyStr = Field(max_length=128)
     route_id: NonEmptyStr = Field(max_length=128)
     title: NonEmptyStr = Field(max_length=500)
-    sample: NonEmptyStr = Field(max_length=16000)
+    sample: Annotated[str, StringConstraints(strip_whitespace=False, min_length=1, max_length=16000, pattern=r"\S")]
     rationale: NonEmptyStr = Field(max_length=4000)
     source_artifact_ids: tuple[NonEmptyStr, ...] = Field(default=(), max_length=24)
     constraints: tuple[NonEmptyStr, ...] = Field(default=(), max_length=24)
@@ -82,7 +82,7 @@ class BlindCandidateView(IncubationContract):
 
     candidate_id: NonEmptyStr = Field(max_length=128)
     title: NonEmptyStr = Field(max_length=500)
-    sample: NonEmptyStr = Field(max_length=16000)
+    sample: Annotated[str, StringConstraints(strip_whitespace=False, min_length=1, max_length=16000, pattern=r"\S")]
 
 
 class ColdReadProvider(Protocol):
@@ -126,7 +126,7 @@ class DevelopedWork(IncubationContract):
     core_preserved: NonEmptyStr = Field(max_length=4000)
     defect_to_fix: NonEmptyStr = Field(max_length=4000)
     requested_change: NonEmptyStr = Field(max_length=4000)
-    revised_sample: NonEmptyStr = Field(max_length=16000)
+    revised_sample: Annotated[str, StringConstraints(strip_whitespace=False, min_length=1, max_length=16000, pattern=r"\S")]
     change_log: tuple[NonEmptyStr, ...] = Field(min_length=1, max_length=24)
     parent_artifact_ids: tuple[NonEmptyStr, ...]
 

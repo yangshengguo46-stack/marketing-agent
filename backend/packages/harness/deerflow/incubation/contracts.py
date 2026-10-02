@@ -131,6 +131,10 @@ class PlatformAccountRecord(IncubationContract):
 
 
 class ArtifactEnvelope(IncubationContract):
+    # Payload text is authored evidence: changing whitespace after hashing
+    # corrupts its receipt and destroys exact creative/content provenance.
+    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=False)
+
     artifact_id: NonEmptyStr = Field(max_length=80)
     project: ProjectRef
     artifact_type: NonEmptyStr = Field(max_length=128)
@@ -144,6 +148,15 @@ class ArtifactEnvelope(IncubationContract):
     created_at: datetime
     source_thread_id: NonEmptyStr = Field(max_length=64)
     source_run_id: NonEmptyStr = Field(max_length=64)
+
+    @field_validator("artifact_id", "artifact_type", "content_sha256", "source_thread_id", "source_run_id", mode="before")
+    @classmethod
+    def normalize_metadata(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                raise ValueError("artifact metadata cannot be blank")
+        return value
 
     @field_validator("parents")
     @classmethod
@@ -205,6 +218,7 @@ class ArtifactEnvelope(IncubationContract):
         parents: tuple[ArtifactParentRef, ...] = (),
         evidence_role: EvidenceRole | None = None,
     ) -> ArtifactEnvelope:
+        artifact_type = artifact_type.strip()
         canonical_parents = tuple(sorted(parents, key=lambda parent: parent.artifact_id))
         content_sha256 = _sha256(payload)
         artifact_id = cls._identity_id(

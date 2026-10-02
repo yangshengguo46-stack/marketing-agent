@@ -82,17 +82,24 @@ class ContentOpportunity(BaseModel):
 
 
 class ContentDraft(BaseModel):
-    model_config = ConfigDict(extra="allow", frozen=True, str_strip_whitespace=True)
+    model_config = ConfigDict(extra="forbid", frozen=True)
 
     title: str = Field(min_length=1)
     body: str = Field(min_length=1)
     call_to_action: str = Field(min_length=1)
 
+    @field_validator("title", "body", "call_to_action")
+    @classmethod
+    def nonblank_authored_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("authored text cannot be blank")
+        return value
+
 
 class ContentEvaluation(BaseModel):
     model_config = ConfigDict(extra="allow", frozen=True, str_strip_whitespace=True)
 
-    score: float = Field(ge=0.0, le=1.0)
+    score: float | None = Field(default=None, ge=0.0, le=1.0)
     strengths: tuple[str, ...] = ()
     risks: tuple[str, ...] = ()
 
@@ -246,6 +253,8 @@ class InMemoryFeedbackStore:
 
 
 class DefaultContentGenerator:
+    """Explicit demo/test fixture, never installed by production tools."""
+
     async def generate(
         self,
         *,
@@ -261,6 +270,8 @@ class DefaultContentGenerator:
 
 
 class DefaultContentEvaluator:
+    """Explicit demo/test truthiness check, not audience evidence."""
+
     async def evaluate(
         self,
         *,
@@ -320,8 +331,8 @@ class MarketingLoop:
         self.business = business
         self.audience = audience
         self.trends = trends
-        self.generator = generator or DefaultContentGenerator()
-        self.evaluator = evaluator or DefaultContentEvaluator()
+        self.generator = generator or (DefaultContentGenerator() if _test_only_legacy else None)
+        self.evaluator = evaluator or (DefaultContentEvaluator() if _test_only_legacy else None)
         self.feedback_store = feedback_store or InMemoryFeedbackStore()
         self.repository = repository
         self.content_bundle = content_bundle
@@ -366,6 +377,8 @@ class MarketingLoop:
         run_context = context if isinstance(context, MarketingRunContext) else MarketingRunContext.model_validate(context)
         signal_window = None if signal_window is None else (signal_window if isinstance(signal_window, SignalWindow) else SignalWindow.model_validate(signal_window))
         artifacts = await self._validate_context(run_context)
+        if self.generator is None or self.evaluator is None:
+            raise ValueError("production marketing requires authored content and qualitative evaluation")
         business = await self._resolve(self.business.read_business_context())
         audience = await self._resolve(self.audience.read_audience())
         signals = tuple(await self._resolve(self.trends.sense_trends()))
@@ -536,8 +549,8 @@ class MarketingLoop:
         if self.repository is None:
             raise ValueError("marketing run context requires an artifact repository")
         binding = MarketingPositionBinding.model_validate(context.binding.model_dump(mode="python"))
-        rows = await self.repository.list_artifacts(binding.project, logical_account=binding.logical_account)
-        by_id = {artifact.artifact_id: artifact for artifact in rows}
+        rows = [a for a in await self.repository.list_artifacts(binding.project) if a.project == binding.project and a.logical_account in {None, binding.logical_account}]
+        by_id = {artifact.artifact_id: ArtifactEnvelope.model_validate(artifact.model_dump(mode="python")) for artifact in rows}
 
         def require(artifact_id: str, *, label: str) -> ArtifactEnvelope:
             artifact = by_id.get(artifact_id)
@@ -545,6 +558,18 @@ class MarketingLoop:
                 raise ValueError(f"marketing {label} artifact is unavailable")
             if artifact.project != binding.project:
                 raise ValueError(f"marketing {label} artifact project does not match binding")
+
+            def verify(item, seen):
+                if item.artifact_id in seen:
+                    return
+                seen.add(item.artifact_id)
+                for ref in item.parents:
+                    parent = by_id.get(ref.artifact_id)
+                    if parent is None or parent.to_parent_ref() != ref:
+                        raise ValueError("marketing parent receipt does not match")
+                    verify(parent, seen)
+
+            verify(artifact, set())
             return artifact
 
         frame_artifact = require(context.frame_artifact_id, label="frame")
@@ -567,7 +592,7 @@ class MarketingLoop:
         selected: dict[str, ArtifactEnvelope] = {frame_artifact.artifact_id: frame_artifact}
         for artifact_id in context.subject_artifact_ids:
             artifact = require(artifact_id, label="subject")
-            if artifact.logical_account != binding.logical_account:
+            if artifact.logical_account not in {None, binding.logical_account}:
                 raise ValueError("marketing subject artifact account does not match binding")
             selected[artifact.artifact_id] = artifact
         frame_parent_ids = {parent.artifact_id for parent in frame_artifact.parents}
@@ -606,8 +631,18 @@ class MarketingLoop:
             if proposal_artifact.artifact_type != "topic_proposal" or proposal_artifact.logical_account != binding.logical_account:
                 raise ValueError("marketing topic proposal artifact scope does not match binding")
             TopicProposal.model_validate(proposal_artifact.payload)
-            if context.frame_artifact_id not in {parent.artifact_id for parent in proposal_artifact.parents}:
-                raise ValueError("marketing topic proposal is missing its exact frame parent")
+            review_frame_ids = {parent.artifact_id for parent in proposal_artifact.parents if require(parent.artifact_id, label="proposal parent").artifact_type == "interpretation_frame"}
+            if context.frame_artifact_id not in review_frame_ids:
+                if context.topic_proposal_artifact_id not in frame_parent_ids or frame.referents.get("approved_topic_proposal") != context.topic_proposal_artifact_id:
+                    raise ValueError("marketing topic proposal is missing its exact approval frame parent")
+                for review_frame_id in review_frame_ids:
+                    review_frame_artifact = require(review_frame_id, label="review frame")
+                    review_frame = InterpretationFrame.model_validate(review_frame_artifact.payload)
+                    if review_frame_artifact.logical_account != binding.logical_account or review_frame.position_ref != binding.position_ref or review_frame.speech_act.value != "signal_review":
+                        raise ValueError("topic review frame does not match marketing scope")
+                    selected[review_frame_id] = review_frame_artifact
+                if not review_frame_ids:
+                    raise ValueError("topic proposal is missing its review frame")
             selected[proposal_artifact.artifact_id] = proposal_artifact
             proposal = TopicProposal.model_validate(proposal_artifact.payload)
             for evidence_id in proposal.evidence_artifact_ids:
@@ -817,8 +852,10 @@ class MarketingLoop:
             if evidence is None:
                 continue
             if evidence.artifact_type == "signal_snapshot":
-                if evidence.payload.get("frame_artifact_id") != context.frame_artifact_id:
-                    raise ValueError("signal snapshot does not belong to the exact marketing frame")
+                evidence_frame_id = evidence.payload.get("frame_artifact_id")
+                if evidence_frame_id != context.frame_artifact_id:
+                    if topic_proposal_artifact is None or evidence_frame_id not in artifacts or evidence_frame_id not in {p.artifact_id for p in topic_proposal_artifact.parents}:
+                        raise ValueError("signal snapshot does not belong to the exact marketing frame")
                 if signal_window is not None:
                     stored_window = SignalWindow.model_validate(evidence.payload.get("window", {}))
                     if stored_window != signal_window:

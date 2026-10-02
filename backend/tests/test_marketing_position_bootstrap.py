@@ -350,7 +350,7 @@ async def test_explicit_proposal_failure_rolls_back_bootstrapped_scope(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_tool_rejects_forged_position_ref(monkeypatch):
+async def test_tool_position_is_server_owned_and_not_in_model_schema(monkeypatch):
     repository = MemoryRepository()
     monkeypatch.setattr(tool_module, "get_incubation_repository", Mock(return_value=repository))
     runtime = _runtime("我是做 TikTok 直播机构的，怎么起号？")
@@ -360,11 +360,11 @@ async def test_tool_rejects_forged_position_ref(monkeypatch):
             "runtime": runtime,
             "subject_kind": "user_business",
             "objective": "形成方向候选",
-            "position_ref": {"position_id": "forged-position"},
         }
     )
     assert repository.artifacts == {}
-    assert "没有通过主体" in command.update["messages"][0].content
+    assert "server-owned-position" in command.update["messages"][0].content
+    assert "position_ref" not in bootstrap_marketing_position_tool.tool_call_schema.model_json_schema()["properties"]
 
 
 @pytest.mark.asyncio

@@ -127,6 +127,7 @@ class SignalEvidence(IncubationContract):
     summary: NonEmptyStr = Field(max_length=2_000)
     source_uri: NonEmptyStr = Field(max_length=2_048)
     observed_at: datetime
+    source_published_at: datetime | None = None
     credibility: Literal["low", "medium", "high"]
     scope: NonEmptyStr = Field(max_length=500)
     limitations: tuple[str, ...] = Field(default=(), max_length=12)
@@ -148,6 +149,25 @@ class SignalEvidence(IncubationContract):
             raise ValueError("signal observed_at must be timezone-aware")
         return value.astimezone(UTC)
 
+    @field_validator("source_published_at")
+    @classmethod
+    def normalize_source_published_at(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("source publication timestamp must be timezone-aware")
+        return value.astimezone(UTC)
+
+    @model_validator(mode="after")
+    def validate_source_time(self) -> SignalEvidence:
+        if self.source_published_at is not None and self.source_published_at > self.observed_at:
+            raise ValueError("source publication cannot be after observation")
+        return self
+
+    def window_timestamp(self) -> datetime:
+        """Source time bounds new collections; legacy observations stay readable."""
+        return self.source_published_at or self.observed_at
+
     @field_validator("limitations")
     @classmethod
     def normalize_limitations(cls, value: tuple[str, ...]) -> tuple[str, ...]:
@@ -155,6 +175,16 @@ class SignalEvidence(IncubationContract):
         if any(len(item) > 240 for item in cleaned):
             raise ValueError("signal limitations are too long")
         return cleaned
+
+
+class SignalRelevanceJudgment(IncubationContract):
+    """Lead judgment tied to an exact observed signal, never a performance score."""
+
+    signal_id: NonEmptyStr = Field(max_length=128)
+    evidence_quote: NonEmptyStr = Field(max_length=2000)
+    relevant: bool
+    reason: NonEmptyStr = Field(max_length=2000)
+    angle: NonEmptyStr = Field(max_length=2000)
 
 
 class OpportunityCandidate(IncubationContract):
@@ -193,6 +223,7 @@ class TopicProposal(OpportunityCandidate):
 
 
 class SignalReviewRun(IncubationContract):
+    review_method: Literal["lexical_baseline", "lead_qualitative"] = "lexical_baseline"
     run_id: NonEmptyStr = Field(max_length=128)
     binding: MarketingPositionBinding
     frame_artifact_id: NonEmptyStr = Field(max_length=128)
@@ -248,7 +279,7 @@ class LedgerSignalProvider:
                 signal = SignalEvidence.model_validate(artifact.payload)
             except ValidationError:
                 continue
-            if window.start <= signal.observed_at <= window.end and signal.scope.casefold() in allowed_scope:
+            if window.start <= signal.window_timestamp() <= window.end and signal.scope.casefold() in allowed_scope:
                 signals.append(signal)
         return signals
 

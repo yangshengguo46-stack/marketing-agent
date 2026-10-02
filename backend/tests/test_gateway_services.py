@@ -2826,7 +2826,7 @@ def test_launch_scheduled_thread_run_rejects_legacy_auth_token():
 def test_launch_scheduled_marketing_run_overwrites_owner_and_requires_provenance():
     import asyncio
     from types import SimpleNamespace
-    from unittest.mock import patch
+    from unittest.mock import AsyncMock, patch
 
     from app.gateway.services import launch_scheduled_thread_run
 
@@ -2844,15 +2844,16 @@ def test_launch_scheduled_marketing_run_overwrites_owner_and_requires_provenance
             "scheduled_task_id": "task-1",
             "scheduled_task_run_id": "task-run-1",
             "scheduled_trigger": "scheduled",
+            "scheduled_for": "2026-10-02T00:00:00+00:00",
             "scheduled_owner_user_id": "spoofed-owner",
             "owner_user_id": "spoofed-owner",
         }
-        with patch("app.gateway.services.start_run", side_effect=fake_start_run):
+        with patch("app.gateway.services.start_run", side_effect=fake_start_run), patch("deerflow.marketing.proactive.load_marketing_schedule_binding", new_callable=AsyncMock):
             result = await launch_scheduled_thread_run(
                 thread_id="thread-marketing",
                 assistant_id="lead_agent",
                 prompt="Review signals",
-                app=SimpleNamespace(state=SimpleNamespace()),
+                app=SimpleNamespace(state=SimpleNamespace(incubation_ledger_repo=object())),
                 owner_user_id="owner-1",
                 metadata=metadata,
             )
@@ -2862,6 +2863,7 @@ def test_launch_scheduled_marketing_run_overwrites_owner_and_requires_provenance
         assert body.metadata["thread_id"] == "thread-marketing"
         assert body.metadata["scheduler_non_interactive"] is True
         assert body.context["non_interactive"] is True
+        assert body.context["marketing_scheduled_review"] == {"binding_artifact_id": "binding-1", "scheduled_for": metadata["scheduled_for"], "scheduled_task_id": "task-1"}
         assert result == {"run_id": "run-marketing", "thread_id": "thread-marketing"}
 
         with pytest.raises(ValueError, match="provenance"):

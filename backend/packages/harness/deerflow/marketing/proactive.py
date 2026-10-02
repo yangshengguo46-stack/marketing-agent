@@ -28,9 +28,11 @@ from deerflow.marketing.position import MarketingPositionBinding, MarketingPosit
 from deerflow.marketing.signals import LedgerSignalProvider, SignalProvider, SignalReviewRun, SignalWindow
 from deerflow.scheduler.schedules import next_run_at, normalize_cron_expression, validate_timezone
 
-FIXED_MARKETING_SIGNAL_REVIEW_PROMPT = (
-    "Review the latest authorized marketing signals for the bound position. Return evidence-backed topic proposals or explicit blockers. Do not confirm directions, publish, message, spend, or take external actions."
-)
+FIXED_MARKETING_SIGNAL_REVIEW_PROMPT = """Use read_marketing_work to inspect authorized signals in the bound scope/window,
+Use configured web_search/web_fetch when available to inspect recent sources, and record_marketing_signals within the bound window/scope.
+Then review_marketing_signals for evidence-bound qualitative judgment, including supported indirect relevance.
+Return topic proposals or blockers. The scheduler receipt is only a lexical baseline.
+Do not confirm directions, publish, message, spend, or take external actions."""
 
 # These values are part of the internal scheduler-to-runtime contract.  They
 # are deliberately separate from ordinary request metadata: the scheduler

@@ -334,7 +334,7 @@ _CONTEXT_CONFIGURABLE_KEYS: frozenset[str] = frozenset(
 # arbitrary HTTP/IM clients must not be able to force autonomous execution.
 # ``is_bootstrap`` exposes agent-creation behavior and must never be selected by
 # an ordinary user-owned run.
-_CONTEXT_INTERNAL_CALLER_KEYS: frozenset[str] = frozenset({"non_interactive", "is_bootstrap"})
+_CONTEXT_INTERNAL_CALLER_KEYS: frozenset[str] = frozenset({"non_interactive", "is_bootstrap", "marketing_scheduled_review"})
 
 # Server-owned authorization identity fields. These must never be accepted from
 # client-supplied ``body.config.context`` or ``body.config.configurable``. They
@@ -1615,6 +1615,15 @@ async def launch_scheduled_thread_run(
                 SCHEDULER_NON_INTERACTIVE_KEY: True,
             }
         )
+    scheduled_context = {"non_interactive": True}
+    if owner_user_id:
+        scheduled_context["user_id"] = owner_user_id
+    if binding_artifact_id is not None:
+        from deerflow.marketing.proactive import load_marketing_schedule_binding
+
+        repository = request.app.state.incubation_ledger_repo
+        await load_marketing_schedule_binding(binding_artifact_id=binding_artifact_id, owner_user_id=owner_user_id, artifact_repository=repository)
+        scheduled_context["marketing_scheduled_review"] = {"binding_artifact_id": binding_artifact_id, "scheduled_for": launch_metadata["scheduled_for"], "scheduled_task_id": launch_metadata["scheduled_task_id"]}
     body = RunCreateRequest(
         assistant_id=assistant_id,
         input={"messages": [{"role": "user", "content": prompt}]},
@@ -1625,7 +1634,7 @@ async def launch_scheduled_thread_run(
         # runtime-context consumers without a ContextVar fallback (e.g.
         # user-scoped GuardrailMiddleware providers) see the owning user;
         # ``inject_authenticated_user_context`` skips the internal user.
-        context=({"non_interactive": True, "user_id": owner_user_id} if owner_user_id else {"non_interactive": True}),
+        context=scheduled_context,
         webhook=None,
         checkpoint_id=None,
         checkpoint=None,

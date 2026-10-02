@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
@@ -251,6 +252,8 @@ async def confirm_account_direction_tool(
     """Confirm one exact option from the latest account-direction proposal."""
 
     tool_name = "confirm_account_direction"
+    if (runtime.context or {}).get("non_interactive"):
+        return _terminal_direction_command("后台复盘不能确认账号方向。", tool_call_id=runtime.tool_call_id, tool_name=tool_name)
     thread_id = runtime_context_text(runtime, "thread_id")
     run_id = runtime_context_text(runtime, "run_id")
     source_user_text = _latest_real_user_text(runtime)
@@ -271,6 +274,18 @@ async def confirm_account_direction_tool(
         if scope is None:
             raise ValueError("account direction scope is unavailable")
         project, logical_account = scope
+        rows = await repository.list_artifacts(project, logical_account=logical_account)
+        proposal = next((a for a in rows if a.artifact_id == proposal_artifact_id and a.artifact_type == "account_direction_proposal"), None)
+        options = proposal.payload.get("direction_options", []) if proposal else []
+        number = next((i for i, option in enumerate(options, 1) if option.get("option_id") == option_id), None)
+        normalized = re.sub(r"[。.!！\s]", "", source_user_text)
+        chinese = "一二三四五六七八九"
+        confirmations = {f"确认方向{proposal_artifact_id}{option_id}", f"confirmdirection{proposal_artifact_id}{option_id}"}
+        if number is not None:
+            for ordinal in (str(number), chinese[number - 1] if number <= 9 else str(number)):
+                confirmations.update({f"确认第{ordinal}个方向", f"我确认第{ordinal}个方向", f"确认方案{ordinal}", f"我确认方案{ordinal}"})
+        if normalized not in confirmations:
+            raise ValueError("latest real user message does not confirm the selected direction")
         prepared = await confirm_account_direction(
             project=project,
             logical_account=logical_account,

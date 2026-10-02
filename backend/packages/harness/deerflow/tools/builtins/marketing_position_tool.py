@@ -81,7 +81,7 @@ def _latest_real_user_text(runtime: Runtime) -> str | None:
     return None
 
 
-def _terminal_command(
+def _brief_command(
     content: str,
     *,
     runtime: Runtime,
@@ -89,7 +89,6 @@ def _terminal_command(
 ) -> Command:
     additional_kwargs = {
         "hide_from_ui": True,
-        "deerflow_direct_response": True,
     }
     if persistence is not None:
         additional_kwargs["incubation_persistence"] = persistence
@@ -109,10 +108,6 @@ def _terminal_command(
 
 
 def _authority(runtime: Runtime) -> RoleAuthority:
-    context = runtime.context or {}
-    raw = context.get("marketing_authority") if isinstance(context, dict) else None
-    if isinstance(raw, dict):
-        return RoleAuthority.model_validate(raw)
     return RoleAuthority(
         mission="bootstrap and guide the marketing position",
         writable_artifact_types=("direction_proposal",),
@@ -122,7 +117,7 @@ def _authority(runtime: Runtime) -> RoleAuthority:
 def _position_ref(runtime: Runtime, supplied: PositionRef | None) -> PositionRef:
     context = runtime.context or {}
     raw = context.get("marketing_position_ref") if isinstance(context, dict) else None
-    server_ref = PositionRef.model_validate(raw) if isinstance(raw, dict) else PositionRef(position_id="marketing-position")
+    server_ref = PositionRef.model_validate(raw) if isinstance(raw, dict) else PositionRef(position_id=runtime_context_text(runtime, "marketing_position_id") or "marketing-position")
     if supplied is not None and PositionRef.model_validate(supplied.model_dump(mode="python")) != server_ref:
         raise ValueError("supplied marketing position does not match the server-owned position")
     return server_ref
@@ -146,10 +141,11 @@ async def _scope(
     if repository is not None:
         project_record = await repository.get_project(project)
         if project_record is None:
-            if selected_project_id is not None or not create:
+            if selected_project_id is not None:
                 return None
-            await repository.create_project(project, display_name=implicit_project_display_name(source_user_text))
-            created_project = True
+            if create:
+                await repository.create_project(project, display_name=implicit_project_display_name(source_user_text))
+                created_project = True
     elif create:
         return None
 
@@ -166,13 +162,11 @@ async def _scope(
     if repository is not None:
         account_record = await repository.get_logical_account(logical_account)
         if account_record is None:
-            if selected_account_id is not None or not create:
+            if selected_account_id is not None:
                 return None
-            await repository.create_logical_account(
-                logical_account,
-                display_name=implicit_project_display_name(source_user_text),
-            )
-            created_account = True
+            if create:
+                await repository.create_logical_account(logical_account, display_name=implicit_project_display_name(source_user_text))
+                created_account = True
     elif create:
         return None
     return project, logical_account, created_project, created_account
@@ -246,7 +240,7 @@ def _user_subject(
     )
 
 
-@tool("bootstrap_marketing_position", return_direct=True)
+@tool("bootstrap_marketing_position")
 async def bootstrap_marketing_position_tool(
     runtime: Runtime,
     subject_kind: MarketingSubjectKind,
@@ -259,7 +253,6 @@ async def bootstrap_marketing_position_tool(
     constraints: ModelStringList | None = None,
     goals: ModelStringList | None = None,
     audience_route: AccountAudienceRouteDraft | None = None,
-    position_ref: PositionRef | None = None,
     persist_frame: bool = False,
     persist_proposal: bool = False,
     proposal_persistence_requested: bool = False,
@@ -274,19 +267,21 @@ async def bootstrap_marketing_position_tool(
     direction proposal. This tool never confirms a direction implicitly.
     """
 
+    if (runtime.context or {}).get("non_interactive"):
+        return _brief_command("后台复盘只能提出选题或报告阻碍，不能启动或确认账号方向。", runtime=runtime)
     source_user_text = _latest_real_user_text(runtime)
     owner_user_id = runtime_context_text(runtime, "user_id")
     thread_id = runtime_context_text(runtime, "thread_id")
     run_id = runtime_context_text(runtime, "run_id")
     if source_user_text is None or owner_user_id is None or thread_id is None or run_id is None:
-        return _terminal_command("当前对话缺少可验证的用户原话或运行身份，因此没有生成营销定位。", runtime=runtime)
+        return _brief_command("当前对话缺少可验证的用户原话或运行身份，因此没有生成营销定位。", runtime=runtime)
 
     requested_persistence = persist_proposal or proposal_persistence_requested
     repository = get_incubation_repository()
     if requested_persistence and repository is None:
-        return _terminal_command("营销定位台账暂时不可用，因此没有写入账号方向提案。", runtime=runtime)
+        return _brief_command("营销定位台账暂时不可用，因此没有写入账号方向提案。", runtime=runtime)
     if requested_persistence and (not direction_options or not 1 <= recommended_option_number <= len(direction_options)):
-        return _terminal_command(
+        return _brief_command(
             "显式保存账号方向需要至少一个有效的方向选项，因此没有写入营销定位。",
             runtime=runtime,
         )
@@ -346,7 +341,7 @@ async def bootstrap_marketing_position_tool(
         binding = MarketingPositionBinding(
             project=project,
             logical_account=logical_account,
-            position_ref=_position_ref(runtime, position_ref),
+            position_ref=_position_ref(runtime, None),
             subject_artifact_ids=subject_ids,
         )
         authority = _authority(runtime)
@@ -397,7 +392,7 @@ async def bootstrap_marketing_position_tool(
             )
             created_artifact_ids.append(prepared.proposal_artifact.artifact_id)
             brief = brief.model_copy(update={"proposal_persistence_requested": True})
-            return _terminal_command(
+            return _brief_command(
                 render_account_direction_proposal(prepared),
                 runtime=runtime,
                 persistence={
@@ -409,8 +404,8 @@ async def bootstrap_marketing_position_tool(
                     "content_sha256": prepared.proposal_artifact.content_sha256,
                 },
             )
-        return _terminal_command(
-            brief.model_dump_json(indent=2),
+        return _brief_command(
+            json.dumps({**brief.model_dump(mode="json"), "subject": subject.model_dump(mode="json")}, ensure_ascii=False, indent=2),
             runtime=runtime,
         )
     except Exception as exc:
@@ -437,7 +432,7 @@ async def bootstrap_marketing_position_tool(
             except Exception as rollback_exc:
                 logger.error("Marketing bootstrap rollback failed: %s", type(rollback_exc).__name__)
         logger.warning("Marketing position bootstrap failed: %s", type(exc).__name__)
-        return _terminal_command("这次营销定位没有通过主体、项目或岗位权限校验，因此没有写入账号方向。", runtime=runtime)
+        return _brief_command("这次营销定位没有通过主体、项目或岗位权限校验，因此没有写入账号方向。", runtime=runtime)
 
 
 __all__ = ["bootstrap_marketing_position_tool"]

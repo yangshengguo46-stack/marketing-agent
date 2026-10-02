@@ -17,6 +17,7 @@ from deerflow.marketing.signals import (
     OpportunityCandidate,
     SignalEvidence,
     SignalProvider,
+    SignalRelevanceJudgment,
     SignalReviewRun,
     SignalWindow,
     TopicProposal,
@@ -100,7 +101,7 @@ def _matching_terms(signal: SignalEvidence, terms: tuple[str, ...]) -> tuple[str
 
 def _source_limitations(signal: SignalEvidence, window: SignalWindow) -> tuple[str, ...]:
     limitations = list(signal.limitations)
-    if not window.start <= signal.observed_at <= window.end:
+    if not window.start <= signal.window_timestamp() <= window.end:
         limitations.append("observed_at_outside_requested_window")
     if signal.credibility == "low":
         limitations.append("low_credibility")
@@ -243,6 +244,7 @@ async def review_marketing_signals(
     subject: MarketingSubjectSnapshot,
     audience: AccountAudienceDecision | None,
     repository: MarketingArtifactRepository,
+    relevance_judgments: tuple[SignalRelevanceJudgment, ...] | None = None,
 ) -> SignalReviewRun:
     """Read bounded signals, filter by evidence-backed relevance, and seal results."""
 
@@ -271,6 +273,17 @@ async def review_marketing_signals(
         signal = raw if isinstance(raw, SignalEvidence) else SignalEvidence.model_validate(raw)
         normalized.setdefault(signal.signal_id, signal)
     signals = tuple(sorted(normalized.values(), key=lambda signal: signal.signal_id))
+    judgments = {}
+    if relevance_judgments is not None:
+        by_id = {signal.signal_id: signal for signal in signals}
+        for item in relevance_judgments:
+            item = SignalRelevanceJudgment.model_validate(item.model_dump(mode="python"))
+            signal = by_id.get(item.signal_id)
+            if signal is None or item.signal_id in judgments:
+                raise ValueError("relevance judgment requires a unique observed signal")
+            if item.evidence_quote not in signal.summary and item.evidence_quote not in signal.title:
+                raise ValueError("relevance judgment quote must occur in observed evidence")
+            judgments[item.signal_id] = item
     known_artifacts = await _list_artifacts(repository, runtime)
     known_by_id = {artifact.artifact_id: artifact for artifact in known_artifacts}
     if audience is not None and audience.subject != subject:
@@ -338,6 +351,7 @@ async def review_marketing_signals(
         "subject": subject.model_dump(mode="json"),
         "audience": audience.model_dump(mode="json") if audience is not None else None,
         "signals": [signal.model_dump(mode="json") for signal in signals],
+        "relevance_judgments": [item.model_dump(mode="json") for item in judgments.values()],
     }
     run_id = f"signal-review-{_digest(run_identity)[:32]}"
     snapshot = _seal(
@@ -349,6 +363,8 @@ async def review_marketing_signals(
             "window": window.model_dump(mode="json"),
             "signals": [signal.model_dump(mode="json") for signal in signals],
             "limitations": global_limitations,
+            "relevance_judgments": [item.model_dump(mode="json") for item in judgments.values()],
+            "review_method": "lead_qualitative" if relevance_judgments is not None else "lexical_baseline",
         },
         parents=(frame_parent,),
         source_run_id=run_id,
@@ -360,7 +376,11 @@ async def review_marketing_signals(
     for signal in signals:
         matched = _matching_terms(signal, terms)
         limitations = signal_limitations[signal.signal_id]
-        if not matched:
+        judgment = judgments.get(signal.signal_id)
+        if relevance_judgments is not None:
+            if judgment is None or not judgment.relevant:
+                continue
+        elif not matched:
             continue
         candidate = _candidate_for_signal(
             signal=signal,
@@ -369,6 +389,8 @@ async def review_marketing_signals(
             evidence_artifact_id=snapshot.artifact_id,
             blocked=limitations,
         )
+        if judgment is not None:
+            candidate = candidate.model_copy(update={"angle": judgment.angle, "relevance_reason": judgment.reason})
         candidates.append(candidate)
         if frame.expected_artifact is ExpectedArtifact.TOPIC_PROPOSAL and signal.credibility in {"medium", "high"} and not limitations:
             proposal_candidates.append(candidate)
@@ -408,6 +430,7 @@ async def review_marketing_signals(
         )
 
     return SignalReviewRun(
+        review_method="lead_qualitative" if relevance_judgments is not None else "lexical_baseline",
         run_id=run_id,
         binding=binding,
         frame_artifact_id=frame_artifact.artifact_id,

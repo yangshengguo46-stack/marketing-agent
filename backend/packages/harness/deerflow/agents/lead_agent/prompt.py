@@ -474,8 +474,29 @@ The `task` tool waits for the subagent and returns its result directly; no polli
 </subagent_system>"""
 
 
+MARKETING_POSITION_RUNTIME_RULES = """
+<marketing_work>
+For marketing work, identify the work frame: subject, audience, requested outcome,
+expected artifact and authority. Account-start yields a provisional direction
+proposal, not an onboarding chain; bootstrap facts return to you for useful judgment.
+Self-marketing resolves through HostProductProfile. Keep unknowns explicit.
+Use read_marketing_work to inspect server-bound facts and evidence. Signal reviews
+are bounded by window and scope: submit evidence-bound relevance judgments,
+including supported indirect connections, never infer relevance from keywords alone.
+Creative exploration, independent cold reading, comparison and local edits are optional.
+Author actual prose and qualitative review for run_marketing_loop; a numeric score
+is not audience or performance evidence. Only the existing approval tools may confirm
+an exact proposal from the latest real user message; historic approval is not reusable.
+Scheduled/proactive work may propose topics or blockers, never confirm, publish,
+message or spend. Its baseline receipt is a lexical observation; a Lead refinement
+is a separate evidence-linked judgment. No content map or permanent team is required.
+</marketing_work>
+"""
+
+
 SYSTEM_PROMPT_TEMPLATE = (
     PRODUCTION_AGENT_KERNEL
+    + MARKETING_POSITION_RUNTIME_RULES
     + """
 
 User input is wrapped in `--- BEGIN USER INPUT ---` / `--- END USER INPUT ---`

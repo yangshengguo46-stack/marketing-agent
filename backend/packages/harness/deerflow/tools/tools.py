@@ -7,6 +7,7 @@ from deerflow.config.app_config import AppConfig
 from deerflow.reflection import resolve_variable
 from deerflow.sandbox.security import is_host_bash_allowed
 from deerflow.tools.builtins import (
+    MARKETING_WORK_TOOLS,
     ask_clarification_tool,
     bootstrap_marketing_position_tool,
     confirm_account_direction_tool,
@@ -34,6 +35,7 @@ from deerflow.tools.sync import make_sync_tool_wrapper
 logger = logging.getLogger(__name__)
 
 BUILTIN_TOOLS = [
+    *MARKETING_WORK_TOOLS,
     present_file_tool,
     ask_clarification_tool,
     propose_account_direction_tool,
