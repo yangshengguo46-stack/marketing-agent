@@ -61,8 +61,10 @@ def test_roleos_binding_pins_fixed_identity_thread_and_assistant():
         _binding(member_id="sales").validate_marketing_identity(thread_id="marketing-thread", assistant_id="lead_agent")
     with pytest.raises(ValueError, match="thread_id"):
         _binding().validate_marketing_identity(thread_id="other-thread", assistant_id="lead_agent")
-    with pytest.raises(ValueError, match="assistant_id"):
+    with pytest.raises(ValueError, match="fixed lead_agent"):
         _binding().validate_marketing_identity(thread_id="marketing-thread", assistant_id="other-agent")
+    with pytest.raises(ValueError, match="fixed lead_agent"):
+        _binding(assistant_id="custom-agent").validate_marketing_identity(thread_id="marketing-thread", assistant_id="custom-agent")
 
 
 def test_roleos_binding_injection_is_runtime_only_and_clears_client_copies():

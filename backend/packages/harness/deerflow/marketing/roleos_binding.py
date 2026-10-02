@@ -69,8 +69,13 @@ class RoleOSBinding(BaseModel):
             "source_role": MARKETING_SOURCE_ROLE,
             "member_id": MARKETING_MEMBER_ID,
             "native_owner_id": MARKETING_NATIVE_OWNER_ID,
-            "assistant_id": assistant_id or MARKETING_ASSISTANT_ID,
+            # Marketing's native employee is always the Lead.  The request
+            # assistant may be omitted (the Gateway default), but a caller
+            # cannot pair a custom assistant with a matching binding.
+            "assistant_id": MARKETING_ASSISTANT_ID,
         }
+        if assistant_id is not None and assistant_id != MARKETING_ASSISTANT_ID:
+            raise ValueError("RoleOS Marketing runs require the fixed lead_agent assistant")
         for field, expected_value in expected.items():
             if getattr(self, field) != expected_value:
                 raise ValueError(f"RoleOS Marketing binding {field} does not match the fixed employee identity")
