@@ -123,7 +123,8 @@ async def test_delivery_event_presented_zero_without_artifact_production():
 
 
 @pytest.mark.anyio
-async def test_changed_outputs_succeed_when_a_produced_output_is_presented(monkeypatch):
+async def test_changed_outputs_succeed_when_a_produced_output_is_presented(monkeypatch, tmp_path):
+    monkeypatch.setattr("deerflow.config.paths._paths", Paths(tmp_path / "home"))
     run_manager = RunManager()
     record = await run_manager.create("thread-1")
     store = MemoryRunEventStore()
@@ -134,6 +135,11 @@ async def test_changed_outputs_succeed_when_a_produced_output_is_presented(monke
 
     class DummyAgent:
         async def astream(self, graph_input, config=None, stream_mode=None, subgraphs=False):
+            from deerflow.config.paths import get_paths
+
+            output = get_paths().resolve_virtual_path("thread-1", "/mnt/user-data/outputs/report.md", user_id=get_effective_user_id())
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text("native report")
             journal = config["context"]["__run_journal"]
             ai = AIMessage(content="", tool_calls=[{"id": "call_1", "name": "present_files", "args": {}}])
             journal._remember_current_run_tool_calls(ai, caller="lead_agent")
@@ -159,7 +165,11 @@ async def test_changed_outputs_succeed_when_a_produced_output_is_presented(monke
     )
 
     delivery = await _delivery_events(store, "thread-1", record.run_id)
-    assert delivery[0]["content"] == {
+    import hashlib
+
+    checksum = delivery[0]["content"]["artifact_checksums"]["/mnt/user-data/outputs/report.md"]
+    assert checksum == {"sha256": hashlib.sha256(b"native report").hexdigest(), "size": 13, "version": "sha256-v1", "source_run_id": record.run_id, "source_thread_id": "thread-1"}
+    assert {key: value for key, value in delivery[0]["content"].items() if key != "artifact_checksums"} == {
         "presented": 1,
         "paths": ["/mnt/user-data/outputs/report.md"],
         "by_tool": {"present_files": ["/mnt/user-data/outputs/report.md"]},
@@ -290,7 +300,8 @@ async def test_custom_tool_output_storage_subdir_does_not_trigger_delivery_verif
 
 
 @pytest.mark.anyio
-async def test_changed_outputs_succeed_when_one_of_multiple_outputs_is_presented(monkeypatch):
+async def test_changed_outputs_succeed_when_one_of_multiple_outputs_is_presented(monkeypatch, tmp_path):
+    monkeypatch.setattr("deerflow.config.paths._paths", Paths(tmp_path / "home"))
     run_manager = RunManager()
     record = await run_manager.create("thread-1")
     store = MemoryRunEventStore()
@@ -306,6 +317,12 @@ async def test_changed_outputs_succeed_when_one_of_multiple_outputs_is_presented
 
     class PartiallyPresentingAgent:
         async def astream(self, graph_input, config=None, stream_mode=None, subgraphs=False):
+            from deerflow.config.paths import get_paths
+
+            for name in ("report.md", "appendix.md"):
+                output = get_paths().resolve_virtual_path("thread-1", "/mnt/user-data/outputs/" + name, user_id=get_effective_user_id())
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_text("native " + name)
             journal = config["context"]["__run_journal"]
             journal._remember_current_run_tool_calls(
                 AIMessage(content="", tool_calls=[{"id": "call_1", "name": "present_files", "args": {}}]),
@@ -629,7 +646,9 @@ async def test_delivery_write_failure_preserves_real_durable_terminal_status():
 
 
 @pytest.mark.anyio
-async def test_produced_artifact_delivery_fails_closed_when_receipt_cannot_be_persisted(monkeypatch):
+async def test_produced_artifact_delivery_fails_closed_when_receipt_cannot_be_persisted(monkeypatch, tmp_path):
+    monkeypatch.setattr("deerflow.config.paths._paths", Paths(tmp_path / "home"))
+
     class FailingReceiptStore(MemoryRunEventStore):
         async def put_if_absent(self, **kwargs):
             raise RuntimeError("event store unavailable")
@@ -644,6 +663,11 @@ async def test_produced_artifact_delivery_fails_closed_when_receipt_cannot_be_pe
 
     class PresentingAgent:
         async def astream(self, graph_input, config=None, stream_mode=None, subgraphs=False):
+            from deerflow.config.paths import get_paths
+
+            output = get_paths().resolve_virtual_path("thread-1", "/mnt/user-data/outputs/report.md", user_id=get_effective_user_id())
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text("native report")
             journal = config["context"]["__run_journal"]
             journal._remember_current_run_tool_calls(
                 AIMessage(content="", tool_calls=[{"id": "call_1", "name": "present_files", "args": {}}]),

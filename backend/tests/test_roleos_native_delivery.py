@@ -117,7 +117,7 @@ async def native_app(native_store, tmp_path, monkeypatch):
 
                 path = get_paths().resolve_virtual_path(BINDING.thread_id, "/mnt/user-data/outputs/report 文.md", user_id=get_effective_user_id())
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("native generated report", encoding="utf-8")
+                path.write_text(mode.get("content", "native generated report"), encoding="utf-8")
                 artifact = "/mnt/user-data/outputs/report 文.md" if mode["value"] == "material" else "/mnt/user-data/outputs/input.md"
                 journal = config["configurable"]["__pregel_runtime"].context["__run_journal"]
                 journal._remember_current_run_tool_calls(AIMessage(content="", tool_calls=[{"id": "present", "name": "present_files", "args": {}}]), caller="lead_agent")
@@ -390,3 +390,140 @@ async def test_native_key_replays_after_sql_engine_reopen(native_store, tmp_path
         assert (await RunManager(store=rebuilt_store).get_by_idempotency_key("native:reopen", user_id=OWNER)).run_id == original.run_id
     finally:
         await reopened.dispose()
+
+
+@pytest.mark.anyio
+async def test_later_run_cannot_export_its_bytes_under_earlier_native_receipt(native_app):
+    env = native_app
+    headers = create_internal_auth_headers()
+    env.mode["content"] = "report A"
+    first_id = (await env.client.post(PREFIX + "/runs", headers=headers, json=WORK)).json()["run_id"]
+    await _finish(env, first_id)
+    # Do not poll A before B: checksums must be captured at native terminal persistence.
+    env.mode["content"] = "report B"
+    second_id = (await env.client.post(PREFIX + "/runs", headers=headers, json={**WORK, "request_id": "request-2"})).json()["run_id"]
+    await _finish(env, second_id)
+    first = (await env.client.get(PREFIX + f"/runs/{first_id}", headers=headers)).json()
+    second = (await env.client.get(PREFIX + f"/runs/{second_id}", headers=headers)).json()
+    assert first["status"] == "failed"
+    assert first["artifact_refs"] == []
+    assert second["status"] == "succeeded"
+    path = "/mnt/user-data/outputs/report 文.md"
+    first_digest = first["native_receipt"]["content"]["artifact_checksums"][path]
+    second_digest = second["native_receipt"]["content"]["artifact_checksums"][path]
+    assert first_digest["sha256"] != second_digest["sha256"]
+    assert first_digest["source_run_id"] == first_id
+    assert second_digest["source_run_id"] == second_id
+    assert first_digest["source_thread_id"] == second_digest["source_thread_id"] == BINDING.thread_id
+    assert first_digest["version"] == second_digest["version"] == "sha256-v1"
+    from urllib.parse import quote
+
+    old_ref = PREFIX + f"/runs/{first_id}/artifacts/" + quote(path.lstrip("/"), safe="/")
+    assert (await env.client.get(old_ref, headers=headers)).status_code == 404
+    assert (await env.client.get(second["artifact_refs"][0], headers=headers)).text == "report B"
+
+
+@pytest.mark.anyio
+async def test_native_reader_serves_same_verified_bytes_when_workspace_changes(native_app, monkeypatch):
+    env = native_app
+    headers = create_internal_auth_headers()
+    env.mode["content"] = "verified A"
+    run_id = (await env.client.post(PREFIX + "/runs", headers=headers, json=WORK)).json()["run_id"]
+    await _finish(env, run_id)
+    result = (await env.client.get(PREFIX + f"/runs/{run_id}", headers=headers)).json()
+    from app.gateway.routers.artifacts import _read_artifact_payload
+    from deerflow.config.paths import get_paths
+
+    original = get_paths().resolve_virtual_path(BINDING.thread_id, "/mnt/user-data/outputs/report 文.md", user_id=OWNER)
+
+    def replace_after_verification(actual_path, path, download):
+        original.write_text("unrelated B")
+        return _read_artifact_payload(actual_path, path, download)
+
+    monkeypatch.setattr("app.gateway.routers.roleos._read_artifact_payload", replace_after_verification)
+    read = await env.client.get(result["artifact_refs"][0], headers=headers)
+    assert read.status_code == 200
+    assert read.text == "verified A"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("field,value", [("source_run_id", "other-run"), ("source_thread_id", "other-thread"), ("version", "other-version"), ("sha256", "0" * 64), ("size", 1000)])
+async def test_native_export_rejects_checksum_or_source_lineage_mismatch(native_app, field, value):
+    from deerflow.runtime.user_context import reset_current_user, set_current_user
+
+    env = native_app
+    headers = create_internal_auth_headers()
+    run_id = (await env.client.post(PREFIX + "/runs", headers=headers, json=WORK)).json()["run_id"]
+    await _finish(env, run_id)
+    result = (await env.client.get(PREFIX + f"/runs/{run_id}", headers=headers)).json()
+    artifact_ref = result["artifact_refs"][0]
+    event = result["native_receipt"]
+    event["content"]["artifact_checksums"]["/mnt/user-data/outputs/report 文.md"][field] = value
+    await env.events.delete_by_thread(BINDING.thread_id, user_id=OWNER)
+    token = set_current_user(SimpleNamespace(id=OWNER))
+    try:
+        await env.events.put_if_absent(thread_id=BINDING.thread_id, run_id=run_id, event_type="run.delivery", category="outputs", content=event["content"])
+    finally:
+        reset_current_user(token)
+    rejected = (await env.client.get(PREFIX + f"/runs/{run_id}", headers=headers)).json()
+    assert rejected["status"] == "failed"
+    assert rejected["artifact_refs"] == []
+    assert (await env.client.get(artifact_ref, headers=headers)).status_code == 404
+
+
+@pytest.mark.anyio
+async def test_poll_waits_for_native_checksum_and_receipt_persistence(native_app, monkeypatch):
+    from threading import Event
+
+    from deerflow.runtime.runs import delivery
+
+    env = native_app
+    entered = Event()
+    release = Event()
+    original = delivery.bind_delivery_checksums
+
+    def blocked_checksums(*args, **kwargs):
+        entered.set()
+        assert release.wait(timeout=10)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(delivery, "bind_delivery_checksums", blocked_checksums)
+    admitted = await env.client.post(PREFIX + "/runs", headers=create_internal_auth_headers(), json=WORK)
+    run_id = admitted.json()["run_id"]
+    env.gate.set()
+    try:
+        assert await asyncio.to_thread(entered.wait, 10)
+        record = await env.app.state.run_manager.get(run_id, user_id=OWNER)
+        assert record.status == RunStatus.success
+        pending = await env.client.get(PREFIX + "/runs/" + run_id, headers=create_internal_auth_headers())
+        assert pending.json()["status"] == "unknown"
+        assert pending.json()["error"] is None
+    finally:
+        release.set()
+        await _finish(env, run_id)
+    terminal = await env.client.get(PREFIX + "/runs/" + run_id, headers=create_internal_auth_headers())
+    assert terminal.json()["status"] == "succeeded"
+
+
+@pytest.mark.anyio
+async def test_missing_output_during_checksum_capture_fails_native_run(native_app, monkeypatch):
+    from deerflow.config.paths import get_paths
+    from deerflow.runtime.runs import delivery
+
+    env = native_app
+    original = delivery.bind_delivery_checksums
+
+    def remove_before_capture(content, **kwargs):
+        for path in content.get("matched_paths", []):
+            get_paths().resolve_virtual_path(kwargs["thread_id"], path, user_id=kwargs["user_id"]).unlink()
+        return original(content, **kwargs)
+
+    monkeypatch.setattr(delivery, "bind_delivery_checksums", remove_before_capture)
+    admitted = await env.client.post(PREFIX + "/runs", headers=create_internal_auth_headers(), json=WORK)
+    run_id = admitted.json()["run_id"]
+    record = await _finish(env, run_id)
+    assert record.status == RunStatus.error
+    terminal = await env.client.get(PREFIX + "/runs/" + run_id, headers=create_internal_auth_headers())
+    assert terminal.json()["status"] == "failed"
+    assert terminal.json()["native_receipt"]["content"]["artifact_checksum_error"]
+    assert terminal.json()["artifact_refs"] == []

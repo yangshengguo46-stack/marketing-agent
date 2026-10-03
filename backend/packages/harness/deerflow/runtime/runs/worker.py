@@ -1172,6 +1172,22 @@ async def run_agent(
                         extra_excluded_dir_names=workspace_excluded_dir_names,
                     )
                 delivery_content = _delivery_content_with_outputs(journal.get_delivery_content(), produced_output_paths)
+            from deerflow.runtime.runs.delivery import bind_delivery_checksums
+
+            delivery_content = await asyncio.to_thread(
+                bind_delivery_checksums,
+                delivery_content,
+                thread_id=thread_id,
+                run_id=run_id,
+                user_id=workspace_changes_user_id,
+            )
+            if record.status == RunStatus.success and delivery_content.get("artifact_checksum_error"):
+                await run_manager.set_status(
+                    run_id,
+                    RunStatus.error,
+                    error=delivery_content["artifact_checksum_error"],
+                    persist=False,
+                )
             receipt_persisted = await _persist_delivery_receipt(
                 event_store,
                 thread_id=thread_id,

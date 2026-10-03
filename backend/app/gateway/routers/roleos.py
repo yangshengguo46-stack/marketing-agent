@@ -16,11 +16,11 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 
 from app.gateway.auth_disabled import AUTH_SOURCE_INTERNAL
 from app.gateway.deps import get_run_event_store, get_run_manager
 from app.gateway.internal_auth import INTERNAL_AUTH_HEADER_NAME, is_valid_internal_auth_token
-from app.gateway.path_utils import resolve_thread_virtual_path
 from app.gateway.routers.artifacts import _build_attachment_headers, _read_artifact_payload
 from app.gateway.run_models import RoleOSMarketingRunRequest, RoleOSMarketingRunResponse, RunCreateRequest
 from app.gateway.services import resolve_registered_roleos_marketing_binding, start_run
@@ -31,6 +31,7 @@ from deerflow.marketing.roleos_binding import (
     RoleOSBinding,
 )
 from deerflow.runtime import RunStatus
+from deerflow.runtime.runs.delivery import spool_verified_delivery_output, verify_delivery_output
 from deerflow.runtime.runs.manager import RunRecord
 from deerflow.runtime.runs.worker import _delivery_content_with_outputs
 from deerflow.runtime.user_context import reset_current_user, set_current_user
@@ -212,21 +213,6 @@ def _verified_paths(event: dict) -> tuple[list[str], str | None]:
     return verdict["matched_paths"], None
 
 
-def _output_path(record: RunRecord, path: str) -> Path:
-    if not path.startswith("/mnt/user-data/outputs/") or any(part in {".", ".."} for part in path.split("/")):
-        raise HTTPException(status_code=404, detail="Native artifact not found")
-    owner = make_safe_user_id(record.user_id)
-    actual = resolve_thread_virtual_path(record.thread_id, path, user_id=owner)
-    outputs = resolve_thread_virtual_path(record.thread_id, "/mnt/user-data/outputs", user_id=owner)
-    try:
-        actual.relative_to(outputs)
-    except ValueError:
-        raise HTTPException(status_code=404, detail="Native artifact not found") from None
-    if not actual.is_file():
-        raise HTTPException(status_code=404, detail="Native artifact not found")
-    return actual
-
-
 def _run_url(record: RunRecord) -> str:
     return "/api/internal/roleos/marketing/runs/" + quote(record.run_id, safe="")
 
@@ -234,6 +220,10 @@ def _run_url(record: RunRecord) -> str:
 async def _project_run(record: RunRecord, binding: RoleOSBinding, request: Request) -> RoleOSMarketingRunResponse:
     result = RoleOSMarketingRunResponse(run_id=record.run_id, thread_id=record.thread_id, request_id=record.metadata["roleos_request_id"], source_revision=binding.source_revision, status="unknown")
     if record.status not in {RunStatus.success, RunStatus.error, RunStatus.timeout, RunStatus.interrupted}:
+        return result
+    # The native worker stages terminal status before binding and persisting
+    # its delivery receipt. This local task still owns terminalization.
+    if record.task is not None and not record.task.done():
         return result
     result.status = "succeeded" if record.status == RunStatus.success else "failed"
     result.error = record.error or (f"native run ended with {record.status.value}" if result.status == "failed" else None)
@@ -249,9 +239,9 @@ async def _project_run(record: RunRecord, binding: RoleOSBinding, request: Reque
     if error is None:
         for path in paths:
             try:
-                await asyncio.to_thread(_output_path, record, path)
-            except HTTPException:
-                error = "native produced output artifact is unavailable"
+                await asyncio.to_thread(verify_delivery_output, event["content"], path=path, run_id=record.run_id, thread_id=record.thread_id, user_id=record.user_id)
+            except (OSError, ValueError):
+                error = "native produced output bytes are unavailable or differ from the terminal receipt"
                 break
     if error is not None:
         result.status = "failed"
@@ -298,10 +288,17 @@ async def read_marketing_artifact(run_id: str, path: str, request: Request) -> F
     virtual_path = "/" + path.lstrip("/")
     if record is None or record.status != RunStatus.success or error or virtual_path not in paths:
         raise HTTPException(status_code=404, detail="Native artifact not found")
-    actual = await asyncio.to_thread(_output_path, record, virtual_path)
-    # Reuse native MIME/stat validation, force attachment for safe host transfer.
-    _kind, mime = await asyncio.to_thread(_read_artifact_payload, actual, virtual_path, True)
-    return FileResponse(actual, media_type=mime, headers=_build_attachment_headers(actual.name))
+    try:
+        spool = await asyncio.to_thread(spool_verified_delivery_output, event["content"], path=virtual_path, run_id=record.run_id, thread_id=record.thread_id, user_id=record.user_id)
+    except (OSError, ValueError):
+        raise HTTPException(status_code=404, detail="Native artifact bytes are unavailable") from None
+    try:
+        # Stream the exact hashed spool, never reopen the mutable workspace path.
+        _kind, mime = await asyncio.to_thread(_read_artifact_payload, spool, virtual_path, True)
+        return FileResponse(spool, media_type=mime, headers=_build_attachment_headers(Path(virtual_path).name), background=BackgroundTask(spool.unlink, missing_ok=True))
+    except BaseException:
+        spool.unlink(missing_ok=True)
+        raise
 
 
 __all__ = ["admit_marketing_run", "poll_marketing_run", "recover_marketing_request", "router"]
