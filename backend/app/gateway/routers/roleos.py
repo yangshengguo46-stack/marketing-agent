@@ -16,7 +16,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
-from starlette.background import BackgroundTask
+from starlette.types import Receive, Scope, Send
 
 from app.gateway.auth_disabled import AUTH_SOURCE_INTERNAL
 from app.gateway.deps import get_run_event_store, get_run_manager
@@ -37,6 +37,32 @@ from deerflow.runtime.runs.worker import _delivery_content_with_outputs
 from deerflow.runtime.user_context import reset_current_user, set_current_user
 
 router = APIRouter(prefix="/api/internal/roleos", tags=["roleos"])
+
+
+class _VerifiedArtifactResponse(FileResponse):
+    """Own a verified private export through every response exit."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            Path(self.path).unlink(missing_ok=True)
+
+
+def _discard_unclaimed_export(task: asyncio.Task[Path]) -> None:
+    if not task.cancelled() and task.exception() is None:
+        task.result().unlink(missing_ok=True)
+
+
+async def _prepare_verified_export(content: dict, **kwargs) -> Path:
+    # Cancelling to_thread cannot stop the native copy. Shield its task so the
+    # eventual path remains owned and can be discarded if no response claims it.
+    task = asyncio.create_task(asyncio.to_thread(spool_verified_delivery_output, content, **kwargs))
+    try:
+        return await asyncio.shield(task)
+    except BaseException:
+        task.add_done_callback(_discard_unclaimed_export)
+        raise
 
 
 def _require_internal_roleos_request(request: Request) -> None:
@@ -289,13 +315,13 @@ async def read_marketing_artifact(run_id: str, path: str, request: Request) -> F
     if record is None or record.status != RunStatus.success or error or virtual_path not in paths:
         raise HTTPException(status_code=404, detail="Native artifact not found")
     try:
-        spool = await asyncio.to_thread(spool_verified_delivery_output, event["content"], path=virtual_path, run_id=record.run_id, thread_id=record.thread_id, user_id=record.user_id)
+        spool = await _prepare_verified_export(event["content"], path=virtual_path, run_id=record.run_id, thread_id=record.thread_id, user_id=record.user_id)
     except (OSError, ValueError):
         raise HTTPException(status_code=404, detail="Native artifact bytes are unavailable") from None
     try:
         # Stream the exact hashed spool, never reopen the mutable workspace path.
         _kind, mime = await asyncio.to_thread(_read_artifact_payload, spool, virtual_path, True)
-        return FileResponse(spool, media_type=mime, headers=_build_attachment_headers(Path(virtual_path).name), background=BackgroundTask(spool.unlink, missing_ok=True))
+        return _VerifiedArtifactResponse(spool, media_type=mime, headers=_build_attachment_headers(Path(virtual_path).name))
     except BaseException:
         spool.unlink(missing_ok=True)
         raise

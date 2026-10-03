@@ -527,3 +527,126 @@ async def test_missing_output_during_checksum_capture_fails_native_run(native_ap
     assert terminal.json()["status"] == "failed"
     assert terminal.json()["native_receipt"]["content"]["artifact_checksum_error"]
     assert terminal.json()["artifact_refs"] == []
+
+
+def _artifact_asgi_scope(ref, headers):
+    from urllib.parse import unquote
+
+    return {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "method": "GET",
+        "scheme": "http",
+        "path": unquote(ref),
+        "raw_path": ref.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(key.lower().encode(), value.encode()) for key, value in headers.items()],
+        "client": ("127.0.0.1", 1),
+        "server": ("native", 80),
+        "http_version": "1.1",
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("case", ["normal", "range_valid", "range_multipart", "range_malformed", "range_unsatisfiable", "disconnect", "cancel_send"])
+async def test_native_verified_export_cleanup_owns_response_lifecycle(native_app, monkeypatch, case):
+    from app.gateway.routers import roleos
+
+    env = native_app
+    headers = create_internal_auth_headers()
+    run_id = (await env.client.post(PREFIX + "/runs", headers=headers, json=WORK)).json()["run_id"]
+    await _finish(env, run_id)
+    ref = (await env.client.get(PREFIX + "/runs/" + run_id, headers=headers)).json()["artifact_refs"][0]
+    created = []
+    original = roleos.spool_verified_delivery_output
+
+    def tracked(*args, **kwargs):
+        path = original(*args, **kwargs)
+        created.append(path)
+        return path
+
+    monkeypatch.setattr(roleos, "spool_verified_delivery_output", tracked)
+    try:
+        if case in {"disconnect", "cancel_send"}:
+
+            async def receive():
+                await asyncio.Event().wait()
+
+            async def send(message):
+                if message["type"] == "http.response.body":
+                    if case == "cancel_send":
+                        raise asyncio.CancelledError
+                    raise OSError("disconnected client")
+
+            with pytest.raises(asyncio.CancelledError if case == "cancel_send" else OSError):
+                await env.app(_artifact_asgi_scope(ref, headers), receive, send)
+        else:
+            ranges = {"range_valid": "bytes=0-5", "range_multipart": "bytes=0-1,4-5", "range_malformed": "bytes=bad", "range_unsatisfiable": "bytes=999999-"}
+            if case in ranges:
+                headers["Range"] = ranges[case]
+            response = await env.client.get(ref, headers=headers)
+            assert response.status_code == {"normal": 200, "range_valid": 206, "range_multipart": 206, "range_malformed": 400, "range_unsatisfiable": 416}[case]
+            if case == "normal":
+                assert response.text == "native generated report"
+            elif case == "range_valid":
+                assert response.text == "native"
+                assert response.headers["content-range"] == "bytes 0-5/23"
+            elif case == "range_multipart":
+                assert "multipart/byteranges" in response.headers["content-type"]
+                assert b"na\r\n" in response.content and b"ve\r\n" in response.content
+        assert created
+        assert all(not path.exists() for path in created)
+    finally:
+        for path in created:
+            path.unlink(missing_ok=True)
+
+
+@pytest.mark.anyio
+async def test_native_export_cancellation_while_spooling_cleans_eventual_file(native_app, monkeypatch):
+    from threading import Event
+
+    from app.gateway.routers import roleos
+
+    env = native_app
+    headers = create_internal_auth_headers()
+    run_id = (await env.client.post(PREFIX + "/runs", headers=headers, json=WORK)).json()["run_id"]
+    await _finish(env, run_id)
+    ref = (await env.client.get(PREFIX + "/runs/" + run_id, headers=headers)).json()["artifact_refs"][0]
+    created = []
+    entered = Event()
+    release = Event()
+    finished = Event()
+    original = roleos.spool_verified_delivery_output
+
+    def delayed_return(*args, **kwargs):
+        path = original(*args, **kwargs)
+        created.append(path)
+        entered.set()
+        try:
+            assert release.wait(timeout=10)
+            return path
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(roleos, "spool_verified_delivery_output", delayed_return)
+    request_task = asyncio.create_task(env.client.get(ref, headers=headers))
+    try:
+        assert await asyncio.to_thread(entered.wait, 10)
+        assert created[0].exists()
+        request_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request_task
+        release.set()
+        assert await asyncio.to_thread(finished.wait, 10)
+        # Thread completion and cleanup callback are delivered on the event loop.
+        for _ in range(100):
+            if not created[0].exists():
+                break
+            await asyncio.sleep(0.01)
+        assert not created[0].exists()
+    finally:
+        release.set()
+        await asyncio.to_thread(finished.wait, 10)
+        for path in created:
+            path.unlink(missing_ok=True)
