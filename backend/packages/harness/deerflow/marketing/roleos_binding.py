@@ -108,20 +108,28 @@ class RoleOSBinding(BaseModel):
         return cls.model_validate(dict(value))
 
 
-def inject_roleos_binding_context(config: dict[str, Any], binding: RoleOSBinding | None) -> None:
+def inject_roleos_binding_context(config: dict[str, Any], binding: RoleOSBinding | None, *, peer_tools=None) -> None:
     """Clear caller copies and inject the server-owned binding into runtime context."""
 
+    config.pop('__roleos_peer_tools', None)
     config.pop(ROLEOS_BINDING_CONTEXT_KEY, None)
     metadata = config.get("metadata")
     if isinstance(metadata, dict):
+        metadata.pop('__roleos_peer_tools', None)
         metadata.pop(ROLEOS_BINDING_CONTEXT_KEY, None)
     for section in ("configurable", "context"):
         values = config.setdefault(section, {})
         if not isinstance(values, dict):
             raise TypeError(f"run {section} must be a mapping")
+        values.pop('__roleos_peer_tools', None)
         values.pop(ROLEOS_BINDING_CONTEXT_KEY, None)
     if binding is not None:
         config["context"][ROLEOS_BINDING_CONTEXT_KEY] = binding.model_dump(mode="json")
+        if peer_tools is not None:
+            from roleos.peer_tools import PeerTools
+            if not isinstance(peer_tools, PeerTools) or any(getattr(peer_tools.employee, name) != getattr(binding, name) for name in ("company_id", "member_id", "native_owner_id", "thread_id", "source_revision", "assistant_id")):
+                raise ValueError("RoleOS peer capability differs from the native host binding")
+            config["context"]["__roleos_peer_tools"] = peer_tools
 
 
 __all__ = [

@@ -143,6 +143,9 @@ def register_roleos_marketing_binding(app: Any, binding: RoleOSBinding | Mapping
             raise ValueError("existing RoleOS Marketing host binding is invalid") from exc
         if existing != trusted:
             raise ValueError("RoleOS Marketing host binding is already registered")
+    from deerflow.marketing.peer_tools import host_peer_tools
+
+    state.roleos_peer_tools = host_peer_tools(trusted)
     state.roleos_marketing_binding = trusted
     return trusted
 
@@ -512,6 +515,7 @@ def strip_internal_context_keys(config: dict[str, Any]) -> None:
             # server-side launch argument.  A client cannot smuggle it in
             # through either free-form config container.
             value.pop(ROLEOS_BINDING_CONTEXT_KEY, None)
+            value.pop("__roleos_peer_tools", None)
     config.pop(ROLEOS_BINDING_CONTEXT_KEY, None)
     metadata = config.get("metadata")
     if isinstance(metadata, dict):
@@ -1589,7 +1593,7 @@ async def start_run(
         # RoleOS identity is a server-owned runtime value and must remain out
         # of configurable/checkpointed state.  This runs after all caller
         # merges and native Marketing position binding.
-        inject_roleos_binding_context(config, trusted_roleos_binding)
+        inject_roleos_binding_context(config, trusted_roleos_binding, peer_tools=getattr(request.app.state, "roleos_peer_tools", None) if trusted_roleos_binding is not None else None)
         if trusted_roleos_binding is not None:
             config["context"]["user_id"] = owner_user_id
 
