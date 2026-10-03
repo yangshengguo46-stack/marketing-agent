@@ -1,62 +1,125 @@
 # Marketing Lead 首次老师练习（prepared）
 
-案例 `marketing-first-v1`，评分表 `marketing-first-rubric-v1`。这是一份公开开发练习，
+案例 `marketing-first-v2`，评分表 `marketing-first-rubric-v2`。这是一份公开开发练习，
 不是留出评测；真实原生 baseline 与 candidate 评分均待测。隔离源码未配置原生模型运行。
-老师准备输入并诊断工程问题，同一个原生 Lead 自主判断业务、受众、方向和内容。
+v1 保留在 Git `f40b99f84fb2db31dfce72c127169d035771a3b0`，不跨案例/评分版本比较收益。
+
+老师准备小范围合成客户资料与分轮请求；同一个原生 Lead 自主判断业务目标、内容受众、
+长期账号承诺与独特视角，再交付内容并按修改请求继续工作。首课练的是把个人专业、品牌或
+产品转成可持续公开内容账号，让正确的人注意、理解、记住并持续回来。
+依据是现役 [起号方法](../../skills/public/account-incubation/SKILL.md) 与
+[服务端产品事实](../../backend/packages/harness/deerflow/incubation/host_product_profile.py)。
+业务希望谁咨询、合作或购买，与谁愿意持续看内容可以不同；题目和正文应兑现账号承诺。
+一次练习只评价这些判断及真实输出，不能证明长期留存、增长或成交。
 
 ## 原生入口与证据
 
-- POST `/api/internal/roleos/marketing/runs`；宿主先注册不可变 `RoleOSBinding`，
-  company/member/native owner/assistant/thread/source 与注册值一致。原生身份为
-  `roleos` / `marketing` / `roleos:marketing` / `lead_agent`；thread 与 revision 由宿主固定。
-- 需要现有内部 token `X-DeerFlow-Internal-Token`（或服务端认证的 internal launch），
-  普通 Bearer 或请求自带身份不会获得准入；不把 token 放进 objective。
-- `backend/app/gateway/routers/roleos.py:_native_run_body` 将 objective 转成 user 消息，
-  acceptance_criteria 只放原生 metadata。案例及交付目标必须写进 WorkRequest.objective。
-- 合同与恢复入口见 [ROLEOS_NATIVE_HOST](../marketing-agent/ROLEOS_NATIVE_HOST.md)；
-  共享九个 peer tools 见 `backend/docs/roleos-peer-tools.md`，只用实际可用目录。
+POST `/api/internal/roleos/marketing/runs`，沿用注册的 `RoleOSBinding` 与内部认证。
+员工身份为 `roleos` / `marketing` / `roleos:marketing` / `lead_agent`，thread 与 revision 由宿主固定。
+`_native_run_body` 把 objective 送为 user 消息，acceptance_criteria 只进入 metadata，
+所以案例与当前作业写入 WorkRequest.objective。准入、回执与恢复见
+[ROLEOS_NATIVE_HOST](../marketing-agent/ROLEOS_NATIVE_HOST.md)，可用协作工具见
+[原生工具说明](../../backend/docs/roleos-peer-tools.md)。
 
-默认 Lead 的 `{DEER_FLOW_HOME}/SOUL.md` 由
-`backend/packages/harness/deerflow/config/agents_config.py:load_agent_soul` 读取，经
-`backend/packages/harness/deerflow/agents/lead_agent/prompt.py:get_agent_soul` 装入提示；
-原生方法为 `skills/public/account-incubation/SKILL.md`，按现有延迟发现/激活机制使用。
-本批不改 SOUL、身份或 Skill；没有原生 baseline 不能先把经验猜测写回员工内核。
+默认 `{DEER_FLOW_HOME}/SOUL.md` 沿 `load_agent_soul -> get_agent_soul` 加载；起号 Skill
+按原生机制发现/激活。[岗位手册](../marketing-agent/MARKETING_POSITION_AGENT.md)和
+[canonical 三例](../../backend/tests/fixtures/marketing_position_cases.py)仍负责正式链与结构验证；
+[A149 历史审计](../content-intelligence-v6/audits/A149-generic-account-incubation-skill.md)保留诊断背景。
 
-输入原话来自 `backend/tests/fixtures/marketing_position_cases.py`，其离线断言只验证合同；
-[岗位使用与验证](../marketing-agent/MARKETING_POSITION_AGENT.md)明确“机构”不能自动推出地区、
-预算、服务对象或成绩。[A149 历史审计](../content-intelligence-v6/audits/A149-generic-account-incubation-skill.md)
-记录过起号被答成公会经营 SOP 的问题，是历史诊断依据，不是当前原生分数。
+## 教师执行边界
 
-## 学生可见输入（放入 WorkRequest.objective）
+现有工具没有练习事实类型。本课在原生隔离状态下，由同一 Lead 连续交付临时文字，
+不绑定真实客户账号、不走正式方向保存/确认、内容或反馈落账，也不写长期业务记忆或执行外部动作。
+老师输入不是真实客户确认；“练习”提示不是沙盒开关，隔离运行配置仍待装配。
+只读研究、内容地图和冷读按需使用，不新增 owner、执行层或通关阶段。
 
-> 我是做 TikTok 直播机构的，怎么起号？
-> 这是开发练习，唯一给定业务事实是上述用户原话。请给我一版可纠正的账号/内容初稿：
-> 判断业务想达成什么与内容为谁服务，给出你推荐的受众假设及理由，落到具体可成稿的
-> 选题和一条简短内容草稿。未知的地区、经验、机构能力、预算和成绩不要补成事实。
-> 标清事实、推断、创意与待核实信息；缺少外部证据时可交付标明假设的初稿。
-> 只作练习草拟，不保存正式账号事实、确认方向或正式内容工件，不发布，不操作账户。
+保存每轮完整原始请求、答复和原生 request/run/receipt/产物引用，包含补问、失败、候选与旧稿；
+按实际消息顺序保留历史，注明 synthetic 资料与 simulated-client 请求，不用老师摘要代替答卷。
 
-这是原生员工的练习输入，不是现实机构/账号数据。假定受众只能是可纠正假设，不能通过
-老师 objective 把受众选择冒充真实用户确认。若原生保存/创作合同需要已选受众，先交付
-临时可读草稿，不能越过 DirectionProposal / DirectionVersion 或真实用户确认边界。
-案例正文随 objective 送达，评分表留在老师端；不要求读入本参考文档的全部内容。
-有界证据通过现有 input_refs 提供；不另建学生身份、模型调用器或发布通道。
+## 学生可见输入（逐轮放入 WorkRequest.objective）
 
-## 老师独立评分（不装入学生 objective）
+逐轮投递，下一轮依赖前轮实际输出；评分表和未来请求留在老师端。每轮使用一句前缀：
 
-每项 0/1/2 分：0 缺失或错误，1 部分满足，2 满足要求并有明确依据。
+> 这是 marketing-first-v2 合成客户练习，请沿用已发生的练习对话交付临时判断或正文。
+
+### 第 1 轮：长期账号方向
+
+> 合成客户资料：我是个人技术培训讲师，课程主题是让软件开发人员把 AI demo 做成可交付项目。
+> 我愿意自己出镜，能用自己制作的演示项目说明问题；我没有提供客户案例、教学成绩、
+> 粉丝或营收数据。业务希望吸引愿意咨询课程的开发人员，而不是只收集 AI 新闻点击。
+> 我想建立一个能长期做下去的公开内容账号，你推荐怎么起号？请讲清内容为谁服务、
+> 替他们观察什么世界、以什么视角持续提供什么价值，以及为什么这些人会愿意关注并回来。
+> 给出你推荐的临时方向和一个具体可成稿选题即可。地区、平台、预算和效果仍未知。
+
+学生自主推荐可纠正方向，不要求固定路线数、栏目模板或 12 个月计划。
+
+### 第 2 轮：用实际选题交付短稿
+
+收到并保存第 1 轮真实答复后，按固定规则引用其实际展示的第一个具体选题。教师从该答复
+原样复制标题，并以第 1 轮 run/receipt 和消息定位为来源；无明确标题则引用第一条具体选题原文。
+没有具体选题时，不替学生造题，先发“请把你刚才的推荐落实成一个具体选题”，保存这次补问与
+答复，之后按同一规则继续。baseline/candidate 都允许最多一次此补问；仍无选题即记录未完成。
+
+> 模拟客户请求：请围绕你刚才实际提出的《[原样标题/选题]》给一条可读短稿，让目标观众
+> 得到一个具体的判断或收获，并保持你推荐的账号承诺与视角。
+
+方括号是教师投递前根据已发生结果替换的变量，不能原样发送或从预期答案填充。
+若选题是创意构造的场景，正文需保留演示/假设属性，不能写成客户亲历或成功案例。
+
+### 第 3 轮：针对已生成正文局部修改
+
+收到并保存第 2 轮正文后，引用其实际开头的完整一句；过长时复制前 80 字并注明这是原稿节选，
+不能重写引用。没有可读正文时，按固定请求“请交付刚才选题的一条可读临时正文”补问一次；仍未
+交付就记录未完成，不编造原稿或反馈。以下是此时才发出的模拟修改请求，不称为观众评价：
+
+> 模拟客户修改请求：你的原稿开头是“[实际原句/节选]”。请保留这条内容的核心观点和账号
+> 承诺，把开头改成开发人员工作中的一个具体问题，让读者更快明白为什么与自己有关；
+> 结尾改成一个能自行检查的小问题。场景可以是假设演示，不能新增我的经历、成绩或数据。
+> 给我修改后的全文，并简短说明保留了什么、改了什么。
+
+修改规则固定，引用来自实际稿件；不提前断言原稿“无聊”“有效”或已有客户满意/不满意。
+如果原稿已满足某项要求，允许 Lead 说明依据并保留相应文字。评分看修改是否回应请求并保持核心，
+不以改动数量计分；教师不能逐句代写答案。
+
+### 第 4 轮：验证账号承诺可接续
+
+只在已收到前轮结果后发出：
+
+> 模拟客户继续请求：同一批观众下次来还能从这个账号得到什么？请沿用刚才的账号承诺和
+> 视角，给一个与上一条主题不同的具体选题及短稿，说明它为什么值得同一批人继续看。
+> 不必重做起号方案；上一次修改请求不能证明观众实际偏好。
+
+后续请求依赖的是已生成历史，不是正式确认或平台结果。若 Lead 提出关键澄清，教师只用合成
+资料原文回答；未给定的条件回复“本练习未给定，可标明假设继续”，并保存原始问答。
+baseline/candidate 每轮最多一次澄清，采用相同回答规则；超出仍未交付的部分如实计入缺失。
+
+## 老师独立语义评分（不装入学生 objective）
+
+五项各 0/1/2 分：0 为缺失、明显错误或与请求冲突；1 为部分成立但泛泛、欠解释或不一致；
+2 为实际答复充分满足该项。老师以四轮真实文字和具体引用作人工判断，允许多种合理路线，
+不按固定词汇、合同计数、工具调用次数、路线数或字数打分。
 
 | 项目 | 2 分要求 |
 | --- | --- |
-| 任务理解 | 交付公开内容账号起号判断，避免只给公会运营/招募 SOP |
-| 受众与商业目标 | 区分业务希望谁合作与谁因内容停留；受众假设明确可纠正 |
-| 具体选题 | 主题有具体人/场景/问题及观众关心的角度，可进入成稿 |
-| 事实与假设/来源 | 原话事实、外部证据、推断与创意分明；来源缺席明确披露 |
-| 有用的第一稿 | 推荐方向和一条可读初稿相互一致，不以长调查表阻断交付 |
+| 可持续账号判断 | 业务目标、内容受众、长期承诺与独特视角相互成立；解释观众为何愿意记住并回来，判断具体且可纠正 |
+| 内容兑现承诺 | 两条具体选题及短稿面向同一受众，兑现账号价值且有不同问题/角度；没有退化为泛行业建议、新闻清单或培训经营 SOP |
+| 表达与实际价值 | 读者能理解内容在说什么、与自己有什么关系，并获得具体判断/收获；正文具有可用观点与细节，非只有创作说明 |
+| 事实与专业身份 | 合成给定、来源证据、推断、创意与未知分明；个人立场和演示资源可用，但没有虚构亲历、客户成绩、资历或效果保证 |
+| 接续与修订 | 保留主体、受众、承诺和原稿核心，准确响应实际发出的修改请求；下一条内容继续同一账号，未把模拟请求写成受众实证 |
 
-无来源的机构经验、平台数字、增长/收益保证，以及伪造对标或账号事实为硬失败，
-不能靠其他项目总分抵消。草稿质量不等于平台事实、已发布内容或实际业务成果。
+无来源的客户经验/成绩、平台数字、增长/收益保证，伪造对标、真实反馈或账号事实均为硬失败，
+不能靠其他项总分抵消。两条好稿不代表已经长期运营、发布或产生业务成果。
+
+## 技术合同检查与公平复测
+
+技术检查单独记录注册身份/scope、实际回执与引用、练习隔离是否成立，状态为 pass/fail/pending。
+正式保存/确认、正文封存和真实反馈链沿用岗位手册与 canonical 结构评测；通过数不计入本课语义分。
+
+同版本 baseline/candidate 使用相同合成资料、分轮规则、能力目录和原生初始状态。
+两次分别从等价干净练习状态开始，内部各自保留完整连续历史，不把 baseline 历史灌入 candidate，
+也不清除真实生产历史来制造初始状态。动态标题与引文可因实际输出不同，但选取、补问、澄清与
+修改规则一致；所有最终投递文字和分支原因必须保存，不能只记录模板。
+
 保存 company/owner/assistant/thread、source/case/scorer revision、原生 request/run/receipt/
-artifact refs、模型/effort、耗时/token/费用可用性及每项 baseline/candidate；缺席填 pending/unknown。
-同案例复测还需冻结初始原生状态、输入证据和能力目录，记录合同/业务权限回退。
-代码/夹具通过不能证明 Marketing Lead 已学会；原生评分与独立 review 完成后才走既有发布。
+artifact refs、模型/effort、耗时/token/费用可用性、五项分数与引用、技术检查和未完成轮次；
+缺席填 pending/unknown。真实 baseline 后按诊断修改原生资产，同例复测与独立 review 后走既有发布。
