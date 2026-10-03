@@ -1435,6 +1435,8 @@ async def start_run(
     request: Request,
     *,
     roleos_binding: RoleOSBinding | Mapping[str, Any] | None = None,
+    idempotency_key: str | None = None,
+    idempotency_fingerprint: str | None = None,
 ) -> RunRecord:
     """Create a RunRecord and launch the background agent task.
 
@@ -1485,6 +1487,8 @@ async def start_run(
 
     owner_user_id = get_trusted_internal_owner_user_id(request)
     is_internal_caller = getattr(getattr(request, "state", None), "auth_source", None) == AUTH_SOURCE_INTERNAL
+    if idempotency_key is not None and not is_internal_caller:
+        raise HTTPException(status_code=403, detail="Native idempotency requires authenticated internal launch")
     if roleos_binding is not None and not is_internal_caller:
         raise HTTPException(status_code=403, detail="RoleOS binding requires authenticated internal launch")
     trusted_roleos_binding: RoleOSBinding | None = None
@@ -1497,6 +1501,10 @@ async def start_run(
             )
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=409, detail="RoleOS Marketing binding is invalid or mismatched") from exc
+    if trusted_roleos_binding is not None:
+        from deerflow.config.paths import make_safe_user_id
+
+        owner_user_id = make_safe_user_id(trusted_roleos_binding.native_owner_id)
     # Stateless run endpoints carry thread_id in the request *body*, so the
     # @require_permission(owner_check=True) decorator -- which resolves ownership
     # from the path param -- cannot protect them. Enforce thread ownership here,
@@ -1511,7 +1519,8 @@ async def start_run(
     # thread access.
     user = getattr(request.state, "user", None)
     if user is not None:
-        allowed = await run_ctx.thread_store.check_access(thread_id, str(user.id))
+        access_user_id = owner_user_id if trusted_roleos_binding is not None else str(user.id)
+        allowed = await run_ctx.thread_store.check_access(thread_id, access_user_id)
         if not allowed and owner_user_id and getattr(user, "system_role", None) == INTERNAL_SYSTEM_ROLE:
             # Channel workers may also act for the connection owner named in
             # the trusted header (e.g. claiming a legacy default-owned channel
@@ -1540,7 +1549,7 @@ async def start_run(
             # ``body.config`` is free-form and copied verbatim by
             # ``build_run_config``; scrub internal-only keys smuggled there.
             strip_internal_context_keys(config)
-        internal_owner_user = await resolve_trusted_internal_owner_for_attribution(request, owner_user_id)
+        internal_owner_user = None if trusted_roleos_binding is not None else await resolve_trusted_internal_owner_for_attribution(request, owner_user_id)
         inject_authenticated_user_context(
             config,
             request,
@@ -1581,6 +1590,8 @@ async def start_run(
         # of configurable/checkpointed state.  This runs after all caller
         # merges and native Marketing position binding.
         inject_roleos_binding_context(config, trusted_roleos_binding)
+        if trusted_roleos_binding is not None:
+            config["context"]["user_id"] = owner_user_id
 
         async def run_after_metadata(record: RunRecord) -> None:
             metadata_task = asyncio.create_task(
@@ -1672,7 +1683,10 @@ async def start_run(
                     multitask_strategy=body.multitask_strategy,
                     model_name=model_name,
                     user_id=owner_user_id,
+                    **({"idempotency_key": idempotency_key, "idempotency_fingerprint": idempotency_fingerprint} if idempotency_key is not None else {}),
                 )
+                if record.idempotency_reused:
+                    return record
 
                 worker = run_after_metadata(record)
                 try:

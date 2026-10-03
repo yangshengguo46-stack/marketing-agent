@@ -44,7 +44,7 @@ async def test_0014_adds_incubation_approval_grants_to_versioned_database(tmp_pa
         columns = {row[1]: row for row in connection.execute("PRAGMA table_info(incubation_approval_grants)").fetchall()}
         foreign_keys = connection.execute("PRAGMA foreign_key_list(incubation_approval_grants)").fetchall()
 
-    assert version == ("0018_scheduled_task_marketing_binding",)
+    assert version == ("0019_run_idempotency",)
     assert {
         "grant_id",
         "owner_user_id",

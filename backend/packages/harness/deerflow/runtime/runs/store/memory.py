@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from deerflow.runtime.runs.store.base import LeaseRenewal, RunStore, StatusFinalization
+from deerflow.runtime.runs.store.base import LeaseRenewal, RunIdempotencyConflict, RunStore, StatusFinalization
 
 
 class MemoryRunStore(RunStore):
@@ -50,6 +50,8 @@ class MemoryRunStore(RunStore):
         created_at=None,
         owner_worker_id=None,
         lease_expires_at=None,
+        idempotency_key=None,
+        idempotency_fingerprint=None,
     ):
         now = datetime.now(UTC).isoformat()
         existing = self._runs.get(run_id)
@@ -61,6 +63,8 @@ class MemoryRunStore(RunStore):
             "model_name": model_name,
             "status": status,
             "operation_kind": operation_kind,
+            "idempotency_key": idempotency_key,
+            "idempotency_fingerprint": idempotency_fingerprint,
             "multitask_strategy": multitask_strategy,
             "metadata": metadata or {},
             "kwargs": kwargs or {},
@@ -76,6 +80,9 @@ class MemoryRunStore(RunStore):
             "cancel_requested_at": existing.get("cancel_requested_at") if existing else None,
         }
         self._index_run(run_id, thread_id)
+
+    async def get_by_idempotency_key(self, key, *, user_id=None):
+        return next((row for row in self._runs.values() if row.get("idempotency_key") == key and (user_id is None or row.get("user_id") == user_id)), None)
 
     async def get(self, run_id, *, user_id=None):
         run = self._runs.get(run_id)
@@ -402,8 +409,15 @@ class MemoryRunStore(RunStore):
         kwargs: dict[str, Any] | None = None,
         created_at: str | None = None,
         grace_seconds: int = 10,
+        idempotency_key: str | None = None,
+        idempotency_fingerprint: str | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         from deerflow.runtime.runs.manager import ConflictError
+
+        if idempotency_key is not None:
+            existing = next((row for row in self._runs.values() if row.get("idempotency_key") == idempotency_key), None)
+            if existing is not None:
+                raise RunIdempotencyConflict(existing)
 
         now = datetime.now(UTC).isoformat()
         cutoff = datetime.now(UTC) - timedelta(seconds=grace_seconds)
@@ -468,6 +482,8 @@ class MemoryRunStore(RunStore):
             "model_name": model_name,
             "status": "pending",
             "operation_kind": operation_kind,
+            "idempotency_key": idempotency_key,
+            "idempotency_fingerprint": idempotency_fingerprint,
             "multitask_strategy": multitask_strategy,
             "metadata": metadata or {},
             "kwargs": kwargs or {},

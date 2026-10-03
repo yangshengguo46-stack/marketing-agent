@@ -28,7 +28,7 @@ from deerflow.persistence.bootstrap import bootstrap_schema
 pytestmark = pytest.mark.asyncio
 
 
-HEAD = "0018_scheduled_task_marketing_binding"
+HEAD = "0019_run_idempotency"
 
 
 def _url(tmp_path: Path) -> str:

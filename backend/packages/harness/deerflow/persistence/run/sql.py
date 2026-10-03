@@ -12,11 +12,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import case, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from deerflow.persistence.run.model import RunRow
 from deerflow.runtime.runs.store.base import (
     LeaseRenewal,
+    RunIdempotencyConflict,
     RunStore,
     StatusFinalization,
 )
@@ -106,6 +108,8 @@ class RunRepository(RunStore):
         follow_up_to_run_id=None,
         owner_worker_id: str | None = None,
         lease_expires_at: str | None = None,
+        idempotency_key: str | None = None,
+        idempotency_fingerprint: str | None = None,
     ):
         """Insert or update a run row.
 
@@ -124,6 +128,8 @@ class RunRepository(RunStore):
             "model_name": self._normalize_model_name(model_name),
             "status": status,
             "operation_kind": operation_kind,
+            "idempotency_key": idempotency_key,
+            "idempotency_fingerprint": idempotency_fingerprint,
             "multitask_strategy": multitask_strategy,
             "metadata_json": self._safe_json(metadata) or {},
             "kwargs_json": self._safe_json(kwargs) or {},
@@ -142,6 +148,14 @@ class RunRepository(RunStore):
                 for key, value in values.items():
                     setattr(row, key, value)
             await session.commit()
+
+    async def get_by_idempotency_key(self, key, *, user_id=None):
+        async with self._sf() as session:
+            stmt = select(RunRow).where(RunRow.idempotency_key == key)
+            if user_id is not None:
+                stmt = stmt.where(RunRow.user_id == user_id)
+            row = (await session.execute(stmt)).scalar_one_or_none()
+            return self._row_to_dict(row) if row is not None else None
 
     async def get(
         self,
@@ -686,6 +700,8 @@ class RunRepository(RunStore):
         kwargs: dict[str, Any] | None = None,
         created_at: str | None = None,
         grace_seconds: int = 10,
+        idempotency_key: str | None = None,
+        idempotency_fingerprint: str | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Atomically create a run with cross-process thread-uniqueness.
 
@@ -715,6 +731,8 @@ class RunRepository(RunStore):
             "model_name": self._normalize_model_name(model_name),
             "status": "pending",
             "operation_kind": operation_kind,
+            "idempotency_key": idempotency_key,
+            "idempotency_fingerprint": idempotency_fingerprint,
             "multitask_strategy": multitask_strategy,
             "metadata_json": self._safe_json(metadata) or {},
             "kwargs_json": self._safe_json(kwargs) or {},
@@ -725,6 +743,10 @@ class RunRepository(RunStore):
         }
 
         async with self._sf() as session:
+            if idempotency_key is not None:
+                existing = (await session.execute(select(RunRow).where(RunRow.idempotency_key == idempotency_key))).scalar_one_or_none()
+                if existing is not None:
+                    raise RunIdempotencyConflict(self._row_to_dict(existing))
             claimed: list[dict[str, Any]] = []
 
             if multitask_strategy in ("interrupt", "rollback"):
@@ -768,7 +790,15 @@ class RunRepository(RunStore):
                     claimed.append(self._row_to_dict(row))
 
             session.add(RunRow(run_id=run_id, **values))
-            await session.commit()
+            try:
+                await session.commit()
+            except IntegrityError as exc:
+                await session.rollback()
+                if idempotency_key is not None:
+                    existing = (await session.execute(select(RunRow).where(RunRow.idempotency_key == idempotency_key))).scalar_one_or_none()
+                    if existing is not None:
+                        raise RunIdempotencyConflict(self._row_to_dict(existing)) from exc
+                raise
 
             new_row = await session.get(RunRow, run_id)
             return self._row_to_dict(new_row), claimed

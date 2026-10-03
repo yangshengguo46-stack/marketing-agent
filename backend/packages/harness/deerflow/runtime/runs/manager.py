@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import socket
 import sqlite3
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
@@ -21,7 +23,7 @@ from deerflow.utils.time import is_lease_expired
 from deerflow.utils.time import now_iso as _now_iso
 
 from .schemas import DisconnectMode, RunStatus, ThreadOperationKind
-from .store.base import EditReplayVisibility
+from .store.base import EditReplayVisibility, RunIdempotencyConflict
 
 if TYPE_CHECKING:
     from deerflow.config.run_ownership_config import RunOwnershipConfig
@@ -196,6 +198,9 @@ class RunRecord:
     # either known to be lost or could not be confirmed before expiry.
     ownership_lost: bool = False
     stop_reason: str | None = None
+    idempotency_key: str | None = None
+    idempotency_fingerprint: str | None = None
+    idempotency_reused: bool = False
 
 
 class RunStartOutcome(StrEnum):
@@ -293,6 +298,9 @@ class RunManager:
             "owner_worker_id": record.owner_worker_id,
             "lease_expires_at": record.lease_expires_at,
         }
+        if record.idempotency_key is not None:
+            payload["idempotency_key"] = record.idempotency_key
+            payload["idempotency_fingerprint"] = record.idempotency_fingerprint
         if record.user_id is not None:
             payload["user_id"] = record.user_id
         if record.stop_reason is not None:
@@ -466,6 +474,8 @@ class RunManager:
             owner_worker_id=row.get("owner_worker_id"),
             lease_expires_at=row.get("lease_expires_at"),
             stop_reason=row.get("stop_reason"),
+            idempotency_key=row.get("idempotency_key"),
+            idempotency_fingerprint=row.get("idempotency_fingerprint"),
         )
 
     async def update_run_completion(self, run_id: str, **kwargs) -> None:
@@ -630,6 +640,17 @@ class RunManager:
         except Exception:
             logger.warning("Failed to map store row for run %s", run_id, exc_info=True)
             return None
+
+    async def get_by_idempotency_key(self, key: str, *, user_id: str) -> RunRecord | None:
+        """Scoped native request recovery, including durable peer/restart runs."""
+        async with self._lock:
+            for record in self._runs.values():
+                if record.idempotency_key == key and record.user_id == user_id:
+                    return record
+        if self._store is None:
+            return None
+        row = await self._store.get_by_idempotency_key(key, user_id=user_id)
+        return self._record_from_store(row) if row is not None else None
 
     async def aget(self, run_id: str, *, user_id: str | None = None) -> RunRecord | None:
         """Return a run record by ID, checking the persistent store as fallback.
@@ -1384,6 +1405,8 @@ class RunManager:
         multitask_strategy: str = "reject",
         model_name: str | None = None,
         user_id: str | None = None,
+        idempotency_key: str | None = None,
+        idempotency_fingerprint: str | None = None,
     ) -> RunRecord:
         """Atomically admit a normal agent run for a thread."""
         return await self._admit_thread_operation(
@@ -1396,6 +1419,8 @@ class RunManager:
             multitask_strategy=multitask_strategy,
             model_name=model_name,
             user_id=user_id,
+            idempotency_key=idempotency_key,
+            idempotency_fingerprint=idempotency_fingerprint,
         )
 
     async def _close_cancelled_admission(self, record: RunRecord) -> None:
@@ -1455,6 +1480,8 @@ class RunManager:
         multitask_strategy: str = "reject",
         model_name: str | None = None,
         user_id: str | None = None,
+        idempotency_key: str | None = None,
+        idempotency_fingerprint: str | None = None,
     ) -> RunRecord:
         """Atomically check for inflight runs and create a new one.
 
@@ -1470,6 +1497,9 @@ class RunManager:
         partial unique index on ``(thread_id) WHERE status IN
         ('pending','running')``.
         """
+        if idempotency_key is not None and idempotency_fingerprint is None:
+            canonical = json.dumps({"metadata": metadata or {}, "kwargs": kwargs or {}}, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            idempotency_fingerprint = hashlib.sha256(canonical.encode()).hexdigest()
         run_id = str(uuid.uuid4())
         now = _now_iso()
 
@@ -1497,9 +1527,27 @@ class RunManager:
             model_name=model_name,
             owner_worker_id=self._worker_id,
             lease_expires_at=lease_expires_at,
+            idempotency_key=idempotency_key,
+            idempotency_fingerprint=idempotency_fingerprint,
         )
 
+        def reuse(existing: RunRecord) -> RunRecord:
+            if (existing.thread_id, existing.user_id, existing.assistant_id, existing.idempotency_fingerprint) != (thread_id, user_id, assistant_id, idempotency_fingerprint):
+                raise ConflictError("Native admission key reused with a different identity or payload")
+            # Admission reuse is per returned handle, never a sticky flag on
+            # the owning worker's record. Peer hydration must not shadow the DB.
+            return replace(existing, idempotency_reused=True)
+
         async with self._lock:
+            if idempotency_key is not None:
+                for existing in self._runs.values():
+                    if existing.idempotency_key == idempotency_key:
+                        return reuse(existing)
+                if self._store is not None:
+                    row = await self._store.get_by_idempotency_key(idempotency_key)
+                    if row is not None:
+                        return reuse(self._record_from_store(row))
+            admission_keys = {"idempotency_key": idempotency_key, "idempotency_fingerprint": idempotency_fingerprint} if idempotency_key is not None else {}
             # 1) Local inflight check (same-worker guard; cross-worker is the
             #    store's partial unique index below).
             local_inflight = [r for r in self._thread_records_locked(thread_id) if r.status in (RunStatus.pending, RunStatus.running) or r.finalizing]
@@ -1540,8 +1588,11 @@ class RunManager:
                                 kwargs=kwargs,
                                 created_at=now,
                                 grace_seconds=grace_seconds,
+                                **admission_keys,
                             ),
                         )
+                    except RunIdempotencyConflict as exc:
+                        return reuse(self._record_from_store(exc.existing))
                     except ConflictError:
                         raise
                     except Exception as exc:
@@ -1572,9 +1623,12 @@ class RunManager:
                                     kwargs=kwargs,
                                     created_at=now,
                                     grace_seconds=grace_seconds,
+                                    **admission_keys,
                                 ),
                             )
                             break
+                        except RunIdempotencyConflict as exc:
+                            return reuse(self._record_from_store(exc.existing))
                         except Exception as exc:
                             is_unique = _is_unique_violation(exc)
                             if is_unique and attempt + 1 < max_retries:

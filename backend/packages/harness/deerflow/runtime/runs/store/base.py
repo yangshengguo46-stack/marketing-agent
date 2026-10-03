@@ -41,7 +41,19 @@ class StatusFinalization:
     cancel_action: str | None = None
 
 
+class RunIdempotencyConflict(RuntimeError):
+    """Native admission key already belongs to one durable run."""
+
+    def __init__(self, existing: dict[str, Any]) -> None:
+        super().__init__("Native run admission key already exists")
+        self.existing = existing
+
+
 class RunStore(abc.ABC):
+    async def get_by_idempotency_key(self, key: str, *, user_id: str | None = None) -> dict[str, Any] | None:
+        """Look up a native admission without a bounded history scan."""
+        raise NotImplementedError
+
     @abc.abstractmethod
     async def put(
         self,
@@ -61,6 +73,8 @@ class RunStore(abc.ABC):
         created_at: str | None = None,
         owner_worker_id: str | None = None,
         lease_expires_at: str | None = None,
+        idempotency_key: str | None = None,
+        idempotency_fingerprint: str | None = None,
     ) -> None:
         pass
 
@@ -338,6 +352,8 @@ class RunStore(abc.ABC):
         kwargs: dict[str, Any] | None = None,
         created_at: str | None = None,
         grace_seconds: int = 10,
+        idempotency_key: str | None = None,
+        idempotency_fingerprint: str | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Atomically create an active thread operation with cross-process uniqueness.
 
@@ -352,6 +368,8 @@ class RunStore(abc.ABC):
         legacy_impl = type(self).create_run_atomic
         if legacy_impl is RunStore.create_run_atomic:
             raise NotImplementedError("RunStore must implement create_thread_operation_atomic() or create_run_atomic()")
+        if idempotency_key is not None:
+            raise NotImplementedError("Legacy run stores do not support native idempotency")
         if operation_kind != "run":
             raise NotImplementedError("Legacy RunStore.create_run_atomic() cannot create non-run thread operations")
         return await self.create_run_atomic(
@@ -384,6 +402,8 @@ class RunStore(abc.ABC):
         kwargs: dict[str, Any] | None = None,
         created_at: str | None = None,
         grace_seconds: int = 10,
+        idempotency_key: str | None = None,
+        idempotency_fingerprint: str | None = None,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Deprecated compatibility alias for normal-run admission."""
         operation_impl = type(self).create_thread_operation_atomic
@@ -403,4 +423,5 @@ class RunStore(abc.ABC):
             kwargs=kwargs,
             created_at=created_at,
             grace_seconds=grace_seconds,
+            **({"idempotency_key": idempotency_key, "idempotency_fingerprint": idempotency_fingerprint} if idempotency_key is not None else {}),
         )

@@ -155,3 +155,9 @@ tasks; absence of evidence stays permissive there rather than failing closed.
 Edit replay resolves its base through the same lineage-first path as regenerate;
 it must pass `head_checkpoint` or it silently degrades to the chronological scan
 that cannot tell sibling branches apart.
+
+### Host-local RoleOS Marketing recovery and delivery
+
+`routers/roleos.py` admits only typed work through authenticated internal launch. The immutable registered Marketing binding resolves the native storage user with `make_safe_user_id(binding.native_owner_id)`; request headers cannot select another employee owner. Native thread access, project/account resolution, run identity and provenance all remain authoritative. Admission derives a company/member/request key and an exact work-plus-binding fingerprint, passes them through `start_run` into the native run store, and suppresses worker attachment on a reused admission handle.
+
+Internal GET `/api/internal/roleos/marketing/runs/{run_id}` projects native state, and GET `/api/internal/roleos/marketing/requests/{request_id}` resolves the durable key after a lost POST response. Unknown IDs and wrong native user/thread/assistant/provenance/source remain unknown. `native_receipt` is the persisted `run.delivery` envelope; `native_receipt_ref` and `evidence_refs` identify its authenticated `/runs/{run_id}/delivery` read route. Artifact refs identify `/runs/{run_id}/artifacts/{path:path}` reads only for native changed outputs matched by `present_files` and still available through the existing native virtual-path resolver. URL-escape every request ID/run ID and each artifact path segment. Input refs and arbitrary metadata never count as produced output. See `docs/marketing-agent/ROLEOS_NATIVE_HOST.md` for wire details and limits.

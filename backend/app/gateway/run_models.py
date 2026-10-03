@@ -48,6 +48,12 @@ class RoleOSMarketingRunResponse(BaseModel):
     thread_id: str
     request_id: str
     source_revision: str
+    status: Literal["accepted", "unknown", "succeeded", "failed"] = "accepted"
+    error: str | None = None
+    artifact_refs: list[str] = Field(default_factory=list)
+    evidence_refs: list[str] = Field(default_factory=list)
+    native_receipt_ref: str | None = None
+    native_receipt: dict[str, Any] | None = None
 
 
 class RunCreateRequest(BaseModel):

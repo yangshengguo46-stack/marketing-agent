@@ -114,7 +114,7 @@ async def test_0016_backfills_idempotent_policy_and_adds_submission_boundary(tmp
         row = connection.execute("SELECT submission_policy, submission_started_at FROM mcp_tasks WHERE id = 'existing-task'").fetchone()
         table_sql = connection.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'mcp_tasks'").fetchone()[0]
 
-    assert version == ("0018_scheduled_task_marketing_binding",)
+    assert version == ("0019_run_idempotency",)
     assert columns["submission_policy"][3] == 1
     assert columns["submission_started_at"][3] == 0
     assert row == ("idempotent_retry", None)

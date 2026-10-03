@@ -57,7 +57,7 @@ def _body(**overrides) -> RoleOSMarketingRunRequest:
 @pytest.mark.asyncio
 async def test_internal_route_resolves_server_binding_and_projects_narrow_native_request():
     request = _request(_binding())
-    record = SimpleNamespace(run_id="native-run-1", thread_id="marketing-thread")
+    record = SimpleNamespace(run_id="native-run-1", thread_id="marketing-thread", idempotency_reused=False)
 
     with patch("app.gateway.routers.roleos.start_run", new=AsyncMock(return_value=record)) as start:
         response = await admit_marketing_run(_body(), request)
@@ -67,6 +67,12 @@ async def test_internal_route_resolves_server_binding_and_projects_narrow_native
         "thread_id": "marketing-thread",
         "request_id": "request-1",
         "source_revision": "marketing-revision",
+        "status": "accepted",
+        "error": None,
+        "artifact_refs": [],
+        "evidence_refs": [],
+        "native_receipt_ref": None,
+        "native_receipt": None,
     }
     native_body, thread_id, forwarded_request = start.await_args.args
     assert thread_id == "marketing-thread"
