@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
@@ -114,6 +115,115 @@ _TERMINAL_RUN_STATUSES = {
 }
 
 _THREAD_METADATA_SETUP_TIMEOUT_SECONDS = 5.0
+
+
+def register_roleos_marketing_binding(app: Any, binding: RoleOSBinding | Mapping[str, Any]) -> RoleOSBinding:
+    """Register the one server-owned Marketing employee binding for this host.
+
+    Registration is deliberately process-local.  RoleOS identity is not
+    looked up from request data and cannot be replaced after the host starts;
+    a changed binding requires a new Gateway process with a new source
+    revision.  The helper is used by host bootstrap/tests and keeps route code
+    independent from the registration mechanism.
+    """
+
+    try:
+        trusted = RoleOSBinding.from_value(binding)
+        trusted.validate_marketing_identity(thread_id=trusted.thread_id, assistant_id=trusted.assistant_id)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("invalid RoleOS Marketing host binding") from exc
+    state = getattr(app, "state", None)
+    if state is None:
+        raise ValueError("Gateway app state is required for RoleOS Marketing registration")
+    existing = getattr(state, "roleos_marketing_binding", None)
+    if existing is not None:
+        try:
+            existing = RoleOSBinding.from_value(existing)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("existing RoleOS Marketing host binding is invalid") from exc
+        if existing != trusted:
+            raise ValueError("RoleOS Marketing host binding is already registered")
+    state.roleos_marketing_binding = trusted
+    return trusted
+
+
+def load_roleos_marketing_binding_from_env() -> RoleOSBinding | None:
+    """Load the host deployment binding for the Marketing employee.
+
+    RoleOS deployment writes one shared JSON binding and sets
+    ``ROLEOS_MEMBER_ID`` on each employee process.  Only the Marketing member
+    is accepted here; the route remains unavailable when the host has no
+    registered deployment binding.
+    """
+
+    path = os.environ.get("ROLEOS_BINDING_PATH")
+    if not path:
+        return None
+    member_id = os.environ.get("ROLEOS_MEMBER_ID", "marketing").strip()
+    if member_id != "marketing":
+        raise ValueError("ROLEOS_MEMBER_ID must be marketing for the Marketing Gateway")
+    try:
+        with open(path, encoding="utf-8") as binding_file:
+            document = json.load(binding_file)
+    except (OSError, TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("ROLEOS_BINDING_PATH does not contain a readable deployment binding") from exc
+    if not isinstance(document, Mapping):
+        raise ValueError("RoleOS deployment binding must be an object")
+    company_id = document.get("company_id")
+    source_revision = document.get("source_revision")
+    members = document.get("members")
+    if not isinstance(company_id, str) or not isinstance(source_revision, str) or not isinstance(members, list):
+        raise ValueError("RoleOS deployment binding is missing company, revision, or members")
+    member = next((candidate for candidate in members if isinstance(candidate, Mapping) and candidate.get("member_id") == "marketing"), None)
+    if member is None:
+        raise ValueError("RoleOS deployment binding has no marketing employee")
+    return RoleOSBinding(
+        company_id=company_id,
+        department_id="marketing",
+        source_role="marketing",
+        member_id="marketing",
+        native_owner_id=member.get("native_owner_id"),
+        assistant_id=member.get("assistant_id"),
+        thread_id=member.get("thread_id"),
+        source_revision=member.get("source_revision") or source_revision,
+    )
+
+
+def resolve_registered_roleos_marketing_binding(request: Request) -> RoleOSBinding:
+    """Resolve the immutable Marketing binding registered on this host.
+
+    The small compatibility aliases let deployment bootstrap code attach the
+    binding without importing this service module.  Every value still passes
+    the fixed Marketing identity checks before it is returned.
+    """
+
+    state = getattr(getattr(request, "app", None), "state", None)
+    raw = None
+    for registry_name in ("roleos_employee_registry", "roleos_bindings", "employee_bindings"):
+        registry = getattr(state, registry_name, None)
+        if isinstance(registry, Mapping) and registry.get("marketing") is not None:
+            raw = registry["marketing"]
+            break
+    for name in (
+        "roleos_marketing_binding",
+        "marketing_roleos_binding",
+        "registered_marketing_roleos_binding",
+        "roleos_employee_binding",
+        "roleos_binding",
+    ):
+        candidate = getattr(state, name, None)
+        if raw is None and candidate is not None:
+            raw = candidate
+            break
+    if raw is None:
+        raise HTTPException(status_code=503, detail="RoleOS Marketing employee is not registered on this host")
+    try:
+        binding = RoleOSBinding.from_value(raw)
+        binding.validate_marketing_identity(thread_id=binding.thread_id, assistant_id=binding.assistant_id)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="RoleOS Marketing host binding is invalid") from exc
+    return binding
+
 
 _SERVER_OWNED_MESSAGE_METADATA_KEYS = frozenset(
     {

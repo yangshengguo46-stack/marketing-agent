@@ -30,6 +30,7 @@ from app.gateway.routers import (
     mcp,
     memory,
     models,
+    roleos,
     runs,
     scheduled_tasks,
     skills,
@@ -356,6 +357,20 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Initialize LangGraph runtime components (StreamBridge, RunManager, checkpointer, store)
     async with langgraph_runtime(app, startup_config):
         logger.info("LangGraph runtime initialised")
+
+        # RoleOS deployment binds the existing Marketing Lead/thread through
+        # a host-local, server-owned JSON document.  A missing or malformed
+        # document keeps the internal admission route unavailable; ordinary
+        # Gateway runs continue through their existing lifecycle.
+        try:
+            from app.gateway.services import load_roleos_marketing_binding_from_env, register_roleos_marketing_binding
+
+            roleos_binding = load_roleos_marketing_binding_from_env()
+            if roleos_binding is not None:
+                register_roleos_marketing_binding(app, roleos_binding)
+                logger.info("Registered host-local RoleOS Marketing employee on thread %s", roleos_binding.thread_id)
+        except Exception:
+            logger.exception("RoleOS Marketing binding registration failed; host-only admission remains unavailable")
 
         # Check admin bootstrap state and migrate orphan threads after admin exists.
         # Must run AFTER langgraph_runtime so app.state.store is available for thread migration
@@ -802,6 +817,11 @@ This gateway provides runtime endpoints for agent runs plus custom endpoints for
 
     # Stateless Runs API (stream/wait without a pre-existing thread)
     app.include_router(runs.router)
+
+    # Host-local RoleOS admission for the registered native Marketing Lead.
+    # The route performs its own internal-token check and is never a public
+    # substitute for the ordinary thread runs API.
+    app.include_router(roleos.router)
 
     # GitHub webhooks API is mounted at /api/webhooks/github
     # Exempt from auth and CSRF middleware (see auth_middleware._PUBLIC_PATH_PREFIXES

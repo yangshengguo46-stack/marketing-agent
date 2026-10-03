@@ -2,13 +2,52 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StringConstraints, ValidationInfo, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from deerflow.runtime.stream_modes import RunStreamMode, UnsupportedStreamModeError, normalize_stream_modes
 from deerflow.utils.thread_id import validate_thread_id
+
+_RoleOSText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
+
+
+class RoleOSMarketingRunRequest(BaseModel):
+    """Typed work envelope accepted by the host-local Marketing bridge.
+
+    This model intentionally contains work provenance only.  Assistant,
+    native-owner, account, project, and RoleOS binding values are resolved by
+    the Gateway from the registered host binding and cannot be supplied here.
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    company_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+    member_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+    request_id: _RoleOSText
+    source_revision: _RoleOSText
+    thread_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)] = Field(validation_alias=AliasChoices("thread_id", "target_thread_id"))
+    objective: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32_000)]
+    input_refs: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2_048)]] = Field(default_factory=list, max_length=64)
+    acceptance_criteria: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2_048)]] = Field(default_factory=list, max_length=64)
+    sender_member_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)] | None = None
+
+    @field_validator("input_refs", "acceptance_criteria")
+    @classmethod
+    def reject_duplicate_refs(cls, values: list[str]) -> list[str]:
+        if len(values) != len(set(values)):
+            raise ValueError("RoleOS work references must be unique")
+        return values
+
+
+class RoleOSMarketingRunResponse(BaseModel):
+    """Native receipt returned after host-local RoleOS admission."""
+
+    run_id: str
+    thread_id: str
+    request_id: str
+    source_revision: str
 
 
 class RunCreateRequest(BaseModel):
