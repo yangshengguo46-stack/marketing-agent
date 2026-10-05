@@ -217,9 +217,27 @@ async def _signals(work: WorkContext):
     return signals[:64]
 
 
+def _available_signal_scopes(work: WorkContext) -> list[str]:
+    labels = set()
+    allowed = {" ".join(label.split()).casefold() for label in work.frame.scope}
+    for artifact in work.artifacts.values():
+        if artifact.artifact_type != "signal_evidence" or artifact.logical_account != work.position.binding.logical_account:
+            continue
+        try:
+            signal = SignalEvidence.model_validate(artifact.payload)
+        except ValueError:
+            continue
+        if not work.window.start <= signal.window_timestamp() <= work.window.end:
+            continue
+        if work.frame.run_mode is RunMode.SCHEDULED and signal.scope.casefold() not in allowed:
+            continue
+        labels.add(signal.scope)
+    return sorted(labels)[:64]
+
+
 @tool("read_marketing_work")
 async def read_marketing_work_tool(runtime: Runtime, window: SignalWindow | None = None, signal_scope: list[str] | None = None, artifact_ids: list[str] | None = None) -> dict:
-    """Read current subject/audience/direction and bounded normalized signal evidence; optionally inspect exact artifacts. Scheduled window/scope are server-owned."""
+    """Read current subject/audience/direction and stored evidence; optionally inspect exact artifacts. signal_scope matches exact labels, not prefixes: copy record_marketing_signals.review_signal_scope or available_signal_scopes. Scheduled window/scope are server-owned."""
     work = await resolve_marketing_work(runtime, window=window, signal_scope=tuple(signal_scope or ()))
     if len(artifact_ids or []) > 24:
         raise ValueError("read at most 24 artifacts")
@@ -242,6 +260,7 @@ async def read_marketing_work_tool(runtime: Runtime, window: SignalWindow | None
         "unknowns": [] if work.audience else ["audience"],
         "window": work.window.model_dump(mode="json"),
         "signals": [s.model_dump(mode="json") for s in await _signals(work)],
+        "available_signal_scopes": _available_signal_scopes(work),
         "artifacts": [artifact.model_dump(mode="json") for artifact in requested],
         "topic_proposal_receipts": proposal_receipts,
         "baseline_receipt_id": work.baseline.artifact_id if work.baseline else None,
@@ -280,7 +299,7 @@ async def read_aihot_signals_tool(runtime: Runtime, window: SignalWindow | None 
 
 @tool("record_marketing_signals")
 async def record_marketing_signals_tool(runtime: Runtime, signals: list[SignalEvidence]) -> dict:
-    """Record source evidence from configured web/search. observed_at is real collection time; supply source_published_at only when supported by the source. Missing source time is recorded as a limitation."""
+    """Record source evidence from configured web/search. observed_at is collection time; supply source_published_at only when supported. Copy returned review_signal_scope exactly into read/review; labels are opaque, not a hierarchy."""
     work = await resolve_marketing_work(runtime, persist_subject=True)
     if not 1 <= len(signals) <= 32:
         raise ValueError("record one to 32 signals")
@@ -289,6 +308,7 @@ async def record_marketing_signals_tool(runtime: Runtime, signals: list[SignalEv
         if any(not work.window.start <= signal.window_timestamp() <= work.window.end or signal.scope.casefold() not in allowed_scope for signal in signals):
             raise ValueError("scheduled evidence must match the server-owned window and signal scope")
     ids = []
+    recorded = []
     for signal in signals:
         if signal.source_published_at is None:
             signal = signal.model_copy(update={"limitations": tuple(dict.fromkeys((*signal.limitations, "source_publication_time_unknown")))})
@@ -303,21 +323,32 @@ async def record_marketing_signals_tool(runtime: Runtime, signals: list[SignalEv
             source_thread_id=runtime_context_text(runtime, "thread_id"),
             source_run_id=runtime_context_text(runtime, "run_id"),
         )
-        ids.append((await work.position.repository.put_artifact(a)).artifact_id)
-    return {"artifact_ids": ids}
+        artifact_id = (await work.position.repository.put_artifact(a)).artifact_id
+        ids.append(artifact_id)
+        recorded.append({"artifact_id": artifact_id, "signal_id": signal.signal_id, "scope": signal.scope})
+    return {"artifact_ids": ids, "recorded_signals": recorded, "review_signal_scope": sorted({item["scope"] for item in recorded})}
 
 
 @tool("review_marketing_signals")
 async def review_marketing_signals_tool(runtime: Runtime, judgments: list[SignalRelevanceJudgment], window: SignalWindow | None = None, signal_scope: list[str] | None = None) -> dict:
-    """Seal a bounded qualitative signal review. Cite exact evidence quotes and explain direct or indirect relevance; unjudged signals are not endorsed."""
+    """Review stored evidence with exact quotes and relevance. Copy signal_id and exact signal_scope labels from record/read receipts; source discovery alone does not record evidence. Unjudged signals are not endorsed."""
     work = await resolve_marketing_work(runtime, window=window, signal_scope=tuple(signal_scope or ()), persist_subject=True)
     if len(judgments) > 64:
         raise ValueError("review at most 64 signals")
     binding = work.position.binding
+    observed = await _signals(work)
+    observed_ids = {signal.signal_id for signal in observed}
+    if any(judgment.signal_id not in observed_ids for judgment in judgments):
+        raise ValueError(
+            "review requires recorded signals in the requested window and exact scope labels; prefixes do not match. "
+            f"Available scope labels: {json.dumps(_available_signal_scopes(work), ensure_ascii=False)}. "
+            "Use record_marketing_signals.review_signal_scope or read_marketing_work.available_signal_scopes, "
+            "then read/review with those exact labels; record unrecorded source evidence first."
+        )
 
     class BoundedProvider:
         async def read(self, **kwargs):
-            return await _signals(work)
+            return observed
 
     result = await review_marketing_signals(
         runtime=work.position,

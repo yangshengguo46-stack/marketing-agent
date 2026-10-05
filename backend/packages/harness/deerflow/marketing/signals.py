@@ -288,7 +288,9 @@ class AihotSignalProvider:
         return text[:limit]
 
     async def read(self, *, window: SignalWindow, scope: tuple[str, ...]) -> Sequence[SignalEvidence]:
-        requested_window = "24h" if window.end - window.start <= timedelta(days=2) else "7d"
+        # AIHOT has only 24h/7d feeds; fetch enough history before applying
+        # the exact requested source-time window below.
+        requested_window = "24h" if window.end - window.start <= timedelta(days=1) else "7d"
         params = {"mode": "selected", "window": requested_window, "limit": "30"}
         url = f"{self.base_url}/api/v1/items"
         async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=True, trust_env=False) as client:

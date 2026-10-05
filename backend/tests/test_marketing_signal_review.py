@@ -396,3 +396,43 @@ async def test_aihot_provider_normalizes_public_items_and_filters_out_of_window(
     assert signals[0].credibility == "high"
     assert signals[0].scope == "外部趋势"
     assert signals[0].source_published_at == datetime(2026, 10, 2, 1, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_aihot_48_hour_window_includes_evidence_older_than_24_hours(monkeypatch: pytest.MonkeyPatch) -> None:
+    end = datetime(2026, 10, 5, 8, tzinfo=UTC)
+    item = {
+        "id": "from-yesterday",
+        "title": "可验证的业务动态",
+        "summary": "这一条发布于 36 小时前，属于最近两天。",
+        "links": {"original": "https://example.com/from-yesterday"},
+        "publishedAt": (end - timedelta(hours=36)).isoformat(),
+        "discoveredAt": (end - timedelta(hours=35)).isoformat(),
+        "source": {"name": "Example"},
+        "score": 70,
+    }
+
+    class Response:
+        def __init__(self, items):
+            self.items = items
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"items": self.items}
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get(self, _url, *, params, **_kwargs):
+            # AIHOT offers only 24h and 7d; a 24h response excludes this item.
+            return Response([item] if params["window"] == "7d" else [])
+
+    monkeypatch.setattr(marketing_signals.httpx, "AsyncClient", lambda **_kwargs: Client())
+    signals = await AihotSignalProvider().read(window=SignalWindow(start=end - timedelta(hours=48), end=end, timezone="UTC"), scope=("external_trends",))
+    assert [signal.signal_id for signal in signals] == ["aihot:from-yesterday"]
