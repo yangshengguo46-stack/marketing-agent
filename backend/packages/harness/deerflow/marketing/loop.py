@@ -15,7 +15,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -52,6 +52,7 @@ class BusinessContext(BaseModel):
 
     name: str = Field(min_length=1)
     promise: str = Field(min_length=1)
+    offer: str | None = None
     evidence: tuple[str, ...] = ()
 
 
@@ -61,6 +62,7 @@ class AudienceContext(BaseModel):
     primary: str = Field(min_length=1)
     need: str = Field(min_length=1)
     behavior: str | None = None
+    situation: str | None = None
 
 
 class TrendSignal(BaseModel):
@@ -79,6 +81,23 @@ class ContentOpportunity(BaseModel):
     rationale: str = Field(min_length=1)
     source_titles: tuple[str, ...] = ()
     map_hint: str | None = None
+    fit_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    next_step: Literal["draft", "collect_context"] = "draft"
+
+
+class SalesHandoff(BaseModel):
+    """A private, structured handoff from a marketing opportunity to sales."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+
+    status: Literal["ready", "needs_context"]
+    source_opportunity_title: str = Field(min_length=1)
+    audience: str = Field(min_length=1)
+    need: str = Field(min_length=1)
+    offer: str = Field(min_length=1)
+    trigger: str = Field(min_length=1)
+    recommended_follow_up: str = Field(min_length=1)
+    qualification_questions: tuple[str, ...] = ()
 
 
 class ContentDraft(BaseModel):
@@ -170,6 +189,7 @@ class MarketingRun(BaseModel):
     evaluation: ContentEvaluation
     feedback: MarketingFeedback | None = None
     content_map_used: bool = False
+    sales_handoff: SalesHandoff | None = None
     context: MarketingRunContext | None = None
     content_artifact_ids: tuple[str, ...] = ()
     feedback_artifact_id: str | None = None
@@ -262,9 +282,12 @@ class DefaultContentGenerator:
         audience: AudienceContext,
         opportunity: ContentOpportunity,
     ) -> ContentDraft:
+        offer_clause = business.offer if business.offer else business.promise
+        if business.offer:
+            offer_clause = f"{business.offer}（兑现承诺：{business.promise}）"
         return ContentDraft(
             title=opportunity.title,
-            body=(f"给{audience.primary}：{opportunity.angle}。{business.name}的做法是：{business.promise}。先从一个最小动作开始，验证它是否解决“{audience.need}”。"),
+            body=(f"给{audience.primary}：{opportunity.angle}。{business.name}的做法是：{offer_clause}。先从一个最小动作开始，验证它是否解决“{audience.need}”。"),
             call_to_action=f"如果你正在面对“{audience.need}”，回复「想试试」获取下一步。",
         )
 
@@ -309,6 +332,79 @@ def _map_hint(content_map: Any) -> tuple[str | None, str | None]:
 def _digest(value: Any) -> str:
     payload = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _contains_phrase(haystack: str, phrase: str | None) -> bool:
+    if not phrase:
+        return False
+    return " ".join(phrase.split()).casefold() in haystack
+
+
+def _rank_opportunities(
+    *,
+    business: BusinessContext,
+    audience: AudienceContext,
+    signals: tuple[TrendSignal, ...],
+    map_root: str | None,
+) -> tuple[ContentOpportunity, ...]:
+    """Turn trend input into a deterministic, business-grounded priority list."""
+
+    if not signals:
+        return (
+            ContentOpportunity(
+                title=f"{audience.primary}的{audience.need}",
+                angle=f"从{audience.need}切入，解释{business.name}如何兑现承诺",
+                rationale="没有外部趋势时，先从已知业务与受众事实形成可验证机会。",
+                map_hint=map_root,
+                fit_score=0.5,
+                next_step="draft",
+            ),
+        )
+
+    dimensions = (
+        ("offer", business.offer or business.promise, 0.4),
+        ("audience_need", audience.need, 0.3),
+        ("audience", audience.primary, 0.2),
+        ("situation", audience.situation or audience.behavior, 0.1),
+    )
+    ranked: list[ContentOpportunity] = []
+    for signal in signals:
+        signal_text = " ".join((signal.title, signal.signal)).casefold()
+        matched = tuple(label for label, phrase, _weight in dimensions if _contains_phrase(signal_text, phrase))
+        fit_score = round(sum(weight for label, phrase, weight in dimensions if label in matched and phrase), 2)
+        next_step: Literal["draft", "collect_context"] = "draft" if fit_score >= 0.4 else "collect_context"
+        match_text = "、".join(matched) if matched else "尚未命中已知业务或受众短语"
+        ranked.append(
+            ContentOpportunity(
+                title=signal.title,
+                angle=f"把“{signal.signal}”转译为{audience.primary}可执行的行动",
+                rationale=f"它连接了业务承诺“{business.promise}”与受众需求“{audience.need}”；匹配维度：{match_text}。",
+                source_titles=(signal.title,),
+                map_hint=map_root,
+                fit_score=fit_score,
+                next_step=next_step,
+            )
+        )
+    return tuple(sorted(ranked, key=lambda item: (-item.fit_score, item.title.casefold())))
+
+
+def _build_sales_handoff(*, business: BusinessContext, audience: AudienceContext, opportunity: ContentOpportunity) -> SalesHandoff:
+    offer = business.offer or business.promise
+    status: Literal["ready", "needs_context"] = "ready" if business.offer else "needs_context"
+    situation_question = f"当前场景是：{audience.situation}。" if audience.situation else ""
+    return SalesHandoff(
+        status=status,
+        source_opportunity_title=opportunity.title,
+        audience=audience.primary,
+        need=audience.need,
+        offer=offer,
+        trigger=f"用户对“{opportunity.title}”产生明确兴趣或回复。",
+        recommended_follow_up=f"先确认对方是否正在解决“{audience.need}”，再介绍“{offer}”；{situation_question}".strip("；"),
+        qualification_questions=(
+            f"你现在是否正在解决“{audience.need}”？",
+            f"如果有合适方案，你希望在什么场景使用{offer}？",
+        ),
+    )
 
 
 class MarketingLoop:
@@ -393,26 +489,7 @@ class MarketingLoop:
         direction = AccountDirectionVersion.model_validate(direction_artifact.payload) if direction_artifact is not None else None
         if direction is not None:
             map_root = account_direction_content_root(direction.selected_option)
-        if signals:
-            opportunities = tuple(
-                ContentOpportunity(
-                    title=signal.title,
-                    angle=f"把“{signal.signal}”转译为{audience.primary}可执行的行动",
-                    rationale=f"它同时连接了业务承诺“{business.promise}”与受众需求“{audience.need}”。",
-                    source_titles=(signal.title,),
-                    map_hint=map_root,
-                )
-                for signal in signals
-            )
-        else:
-            opportunities = (
-                ContentOpportunity(
-                    title=f"{audience.primary}的{audience.need}",
-                    angle=f"从{audience.need}切入，解释{business.name}如何兑现承诺",
-                    rationale="没有外部趋势时，先从已知业务与受众事实形成可验证机会。",
-                    map_hint=map_root,
-                ),
-            )
+        opportunities = _rank_opportunities(business=business, audience=audience, signals=signals, map_root=map_root)
 
         # The sixth-version map is a lens only: it may annotate an opportunity,
         # but its absence never prevents a run.
@@ -433,6 +510,7 @@ class MarketingLoop:
                 }
             )
             opportunities = (opportunity, *opportunities[1:])
+        sales_handoff = _build_sales_handoff(business=business, audience=audience, opportunity=opportunity)
         draft = await self._resolve(self.generator.generate(business=business, audience=audience, opportunity=opportunity))
         evaluation = await self._resolve(
             self.evaluator.evaluate(
@@ -492,6 +570,7 @@ class MarketingLoop:
             evaluation=evaluation,
             feedback=resolved_feedback,
             content_map_used=content_map is not None,
+            sales_handoff=sales_handoff,
             context=run_context,
             content_artifact_ids=content_artifact_ids,
             feedback_artifact_id=feedback_artifact_id,
@@ -507,26 +586,11 @@ class MarketingLoop:
         audience = audience if isinstance(audience, AudienceContext) else AudienceContext.model_validate(audience)
         signals = tuple(signal if isinstance(signal, TrendSignal) else TrendSignal.model_validate(signal) for signal in signals)
         map_root, map_promise = _map_hint(content_map)
-        opportunities = tuple(
-            ContentOpportunity(
-                title=signal.title,
-                angle=f"把“{signal.signal}”转译为{audience.primary}可执行的行动",
-                rationale=f"它同时连接了业务承诺“{business.promise}”与受众需求“{audience.need}”。",
-                source_titles=(signal.title,),
-                map_hint=map_root,
-            )
-            for signal in signals
-        ) or (
-            ContentOpportunity(
-                title=f"{audience.primary}的{audience.need}",
-                angle=f"从{audience.need}切入，解释{business.name}如何兑现承诺",
-                rationale="没有外部趋势时，先从已知业务与受众事实形成可验证机会。",
-                map_hint=map_root,
-            ),
-        )
+        opportunities = _rank_opportunities(business=business, audience=audience, signals=signals, map_root=map_root)
         if map_promise:
             opportunities = tuple(item.model_copy(update={"rationale": f"{item.rationale} 内容地图提示：{map_promise}。"}) for item in opportunities)
         opportunity = opportunities[0]
+        sales_handoff = _build_sales_handoff(business=business, audience=audience, opportunity=opportunity)
         draft = await self._resolve(self.generator.generate(business=business, audience=audience, opportunity=opportunity))
         evaluation = await self._resolve(self.evaluator.evaluate(business=business, audience=audience, opportunity=opportunity, draft=draft))
         draft = draft if isinstance(draft, ContentDraft) else ContentDraft.model_validate(draft)
@@ -546,6 +610,7 @@ class MarketingLoop:
             evaluation=evaluation,
             feedback=resolved_feedback,
             content_map_used=content_map is not None,
+            sales_handoff=sales_handoff,
         )
 
     async def _validate_context(self, context: MarketingRunContext) -> dict[str, ArtifactEnvelope]:
@@ -698,7 +763,7 @@ class MarketingLoop:
             SourceItem(
                 source_id="marketing-business",
                 kind="marketing_context",
-                content=f"{business.name}：{business.promise}；受众：{audience.primary}，需求：{audience.need}",
+                content=(f"{business.name}：{business.promise}；Offer：{business.offer or '未明确'}；受众：{audience.primary}，需求：{audience.need}；场景：{audience.situation or audience.behavior or '未明确'}"),
                 title=business.name,
             )
         ]
@@ -932,6 +997,7 @@ __all__ = [
     "MarketingRunContext",
     "MarketingRun",
     "MarketingRunStatus",
+    "SalesHandoff",
     "TrendAdapter",
     "TrendSignal",
 ]
