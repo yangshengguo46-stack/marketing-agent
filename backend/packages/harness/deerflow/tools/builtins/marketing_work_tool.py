@@ -6,11 +6,12 @@ import hashlib
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
+from pydantic import Field
 
 from deerflow.agent_work.authority import RoleAuthority
 from deerflow.agent_work.meaning import ExpectedArtifact, InterpretationFrame, RunMode, SpeechAct, build_interpretation_frame
@@ -237,7 +238,11 @@ def _available_signal_scopes(work: WorkContext) -> list[str]:
 
 @tool("read_marketing_work")
 async def read_marketing_work_tool(runtime: Runtime, window: SignalWindow | None = None, signal_scope: list[str] | None = None, artifact_ids: list[str] | None = None) -> dict:
-    """Read current subject/audience/direction and stored evidence; optionally inspect exact artifacts. signal_scope matches exact labels, not prefixes: copy record_marketing_signals.review_signal_scope or available_signal_scopes. Scheduled window/scope are server-owned."""
+    """Read current subject/audience/direction and stored evidence; optionally inspect exact artifacts.
+
+    signal_scope matches exact labels, not prefixes: copy record_marketing_signals.review_signal_scope
+    or available_signal_scopes. Scheduled window/scope are server-owned.
+    """
     work = await resolve_marketing_work(runtime, window=window, signal_scope=tuple(signal_scope or ()))
     if len(artifact_ids or []) > 24:
         raise ValueError("read at most 24 artifacts")
@@ -430,25 +435,39 @@ class IsolatedColdReader:
 
 @tool("explore_marketing_creative")
 async def explore_marketing_creative_tool(runtime: Runtime, routes: list[ExplorationRoute], candidates: list[CandidateSample], budget: int, limitations: list[str] | None = None) -> dict:
-    """Store authored creative candidates and optional exploration routes under a bounded sample budget. Exploration is optional, never a prerequisite."""
+    """Store authored creative candidates and optional exploration routes under a bounded sample budget.
+
+    Return candidate_refs mapping each server-created candidate_artifact_id to its candidate_id and exact core
+    for later reads, selection and edits. Exploration is optional, never a prerequisite.
+    """
     work = await resolve_marketing_work(runtime, speech_act=SpeechAct.CREATE, objective="Explore authored creative candidates")
-    return (await explore_creative(runtime=work.position, frame=work.frame, routes=tuple(routes), candidates=tuple(candidates), budget=budget, limitations=tuple(limitations or ()))).model_dump(mode="json")
+    result = await explore_creative(runtime=work.position, frame=work.frame, routes=tuple(routes), candidates=tuple(candidates), budget=budget, limitations=tuple(limitations or ()))
+    return result.model_dump(mode="json") | {
+        "candidate_refs": [{"candidate_artifact_id": artifact_id, "candidate_id": candidate.candidate_id, "core": candidate.core} for artifact_id, candidate in zip(result.candidate_artifact_ids, result.candidates, strict=True)]
+    }
 
 
 @tool("cold_read_marketing_candidate")
-async def cold_read_marketing_candidate_tool(runtime: Runtime, candidate_artifact_id: str) -> dict:
+async def cold_read_marketing_candidate_tool(
+    runtime: Runtime,
+    candidate_artifact_id: Annotated[
+        str, Field(description="Existing source creative_candidate artifact ID from explore_marketing_creative.candidate_refs[].candidate_artifact_id or read_marketing_work. Copy it; do not invent a new output ID.")
+    ],
+) -> dict:
     """Obtain an independent blind model reading of a stored candidate; the reader sees only id, title and sample, never author rationale."""
     work = await resolve_marketing_work(runtime, speech_act=SpeechAct.CREATE, objective="Independently read a candidate")
-    return (await read_creative_candidate(runtime=work.position, frame=work.frame, candidate_artifact_id=candidate_artifact_id, provider=IsolatedColdReader(runtime.config), reader_ref="native-blind-reader-v1")).model_dump(mode="json")
+    result = await read_creative_candidate(runtime=work.position, frame=work.frame, candidate_artifact_id=candidate_artifact_id, provider=IsolatedColdReader(runtime.config), reader_ref="native-blind-reader-v1")
+    candidate = CandidateSample.model_validate(work.require(candidate_artifact_id, "creative_candidate").payload["candidate"])
+    return result.model_dump(mode="json") | {"candidate_ref": {"candidate_artifact_id": candidate_artifact_id, "candidate_id": candidate.candidate_id, "core": candidate.core}}
 
 
 @tool("compare_marketing_creative")
 async def compare_marketing_creative_tool(
     runtime: Runtime,
-    candidate_artifact_ids: list[str],
+    candidate_artifact_ids: Annotated[list[str], Field(description="Existing source creative_candidate artifact IDs copied from explore_marketing_creative.candidate_refs[].candidate_artifact_id or read_marketing_work.")],
     professional_notes: str,
-    cold_read_artifact_ids: list[str] | None = None,
-    selected_candidate_id: str | None = None,
+    cold_read_artifact_ids: Annotated[list[str] | None, Field(description="Copy artifact_id from cold_read_marketing_candidate receipts, identifying stored independent readings.")] = None,
+    selected_candidate_id: Annotated[str | None, Field(description="Authored candidate_id copied from explore_marketing_creative.candidate_refs[].candidate_id or cold-read candidate_ref.candidate_id; not a candidate_artifact_id.")] = None,
     selection_reason: str | None = None,
     dissent: list[str] | None = None,
 ) -> dict:
@@ -469,8 +488,24 @@ async def compare_marketing_creative_tool(
 
 
 @tool("develop_marketing_creative")
-async def develop_marketing_creative_tool(runtime: Runtime, candidate_artifact_id: str, instruction: EditInstruction, core_preserved: str, revised_sample: str, change_log: list[str]) -> dict:
-    """Store an authored local revision preserving the agreed core and addressing a named defect; semantic improvement remains a qualitative judgment."""
+async def develop_marketing_creative_tool(
+    runtime: Runtime,
+    candidate_artifact_id: Annotated[
+        str,
+        Field(
+            description="Existing source creative_candidate artifact ID copied from explore_marketing_creative.candidate_refs[].candidate_artifact_id "
+            "or cold-read candidate_ref.candidate_artifact_id. The server generates the developed output ID."
+        ),
+    ],
+    instruction: EditInstruction,
+    core_preserved: Annotated[
+        str,
+        Field(description="Copy the source candidate's exact recorded core from candidate_refs[].core, candidate_ref.core or read_marketing_work payload.candidate.core. Do not append or rewrite it; new prose belongs in revised_sample."),
+    ],
+    revised_sample: str,
+    change_log: list[str],
+) -> dict:
+    """Store an authored local revision using an existing source candidate artifact and its exact recorded core. The server creates the output artifact ID; semantic improvement remains a qualitative judgment."""
     work = await resolve_marketing_work(runtime, speech_act=SpeechAct.REVISE, objective="Develop a selected candidate")
     return (
         await develop_creative_work(runtime=work.position, frame=work.frame, candidate_artifact_id=candidate_artifact_id, instruction=instruction, core_preserved=core_preserved, revised_sample=revised_sample, change_log=tuple(change_log))

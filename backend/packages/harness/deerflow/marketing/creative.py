@@ -26,7 +26,7 @@ class ExplorationRoute(IncubationContract):
 
 
 class CandidateSample(IncubationContract):
-    candidate_id: NonEmptyStr = Field(max_length=128)
+    candidate_id: NonEmptyStr = Field(max_length=128, description="Authored candidate ID, reused as selected_candidate_id and instruction.source_candidate_id. The server creates a separate candidate_artifact_id.")
     route_id: NonEmptyStr = Field(max_length=128)
     title: NonEmptyStr = Field(max_length=500)
     sample: Annotated[str, StringConstraints(strip_whitespace=False, min_length=1, max_length=16000, pattern=r"\S")]
@@ -35,7 +35,7 @@ class CandidateSample(IncubationContract):
     constraints: tuple[NonEmptyStr, ...] = Field(default=(), max_length=24)
     # A model-authored proposal about what should survive a local edit.
     # Exact agreement with this record cannot prove semantic preservation.
-    core: NonEmptyStr | None = Field(default=None, max_length=4000)
+    core: NonEmptyStr | None = Field(default=None, max_length=4000, description="Recorded core to preserve in a local edit. Copy this exact value into instruction.preserve_core and core_preserved; write new prose in revised_sample.")
 
 
 class ExplorationRun(IncubationContract):
@@ -104,7 +104,7 @@ class CandidateComparison(IncubationContract):
             raise ValueError("comparison candidate ids must be unique")
         if self.selected_candidate_id is not None:
             if self.selected_candidate_id not in self.candidate_ids:
-                raise ValueError("cannot select an unknown candidate")
+                raise ValueError("cannot select an unknown candidate; selected_candidate_id must copy candidate_refs[].candidate_id from explore_marketing_creative, not candidate_artifact_id")
             if self.selection_reason is None:
                 raise ValueError("explicit selection requires a reason")
         elif self.selection_reason is not None:
@@ -115,8 +115,8 @@ class CandidateComparison(IncubationContract):
 
 
 class EditInstruction(IncubationContract):
-    source_candidate_id: NonEmptyStr = Field(max_length=128)
-    preserve_core: NonEmptyStr = Field(max_length=4000)
+    source_candidate_id: NonEmptyStr = Field(max_length=128, description="Copy the source candidate's candidate_id from explore_marketing_creative.candidate_refs; this is not its candidate_artifact_id.")
+    preserve_core: NonEmptyStr = Field(max_length=4000, description="Copy the source candidate's exact recorded core from candidate_refs[].core or read_marketing_work payload.candidate.core. Do not add revised prose here.")
     defect_to_fix: NonEmptyStr = Field(max_length=4000)
     requested_change: NonEmptyStr = Field(max_length=4000)
 
@@ -143,6 +143,11 @@ class _CreativeContext:
     def resolve(self, artifact_id: str, artifact_type: str | None = None) -> ArtifactEnvelope:
         artifact = self.known.get(artifact_id)
         if artifact is None:
+            if artifact_type == "creative_candidate":
+                raise ValueError(
+                    "creative parent artifact is unavailable in binding scope; candidate_artifact_id must copy an existing creative_candidate artifact ID "
+                    "from explore_marketing_creative.candidate_refs[].candidate_artifact_id or read_marketing_work; do not invent an output ID"
+                )
             raise ValueError("creative parent artifact is unavailable in binding scope")
         if artifact_type is not None and (artifact.artifact_type != artifact_type or artifact.logical_account != self.runtime.binding.logical_account):
             raise ValueError("creative parent artifact type or account scope does not match")
@@ -397,9 +402,12 @@ async def develop_creative_work(
     source = context.creative_parent(candidate_artifact_id, "creative_candidate")
     candidate = CandidateSample.model_validate(source.payload["candidate"])
     if instruction.source_candidate_id != candidate.candidate_id:
-        raise ValueError("edit instruction names a different source candidate")
+        raise ValueError("edit instruction names a different source candidate; instruction.source_candidate_id must copy candidate_refs[].candidate_id from explore_marketing_creative, not candidate_artifact_id")
     if candidate.core is None or instruction.preserve_core != candidate.core or core_preserved.strip() != candidate.core:
-        raise ValueError("edit must preserve the source candidate's recorded core")
+        raise ValueError(
+            f"edit must preserve the source candidate's recorded core; use read_marketing_work(artifact_ids=['{source.artifact_id}']) "
+            "and copy payload.candidate.core exactly into instruction.preserve_core and core_preserved; put revised prose in revised_sample"
+        )
     work = DevelopedWork(
         source_candidate_id=candidate.candidate_id,
         core_preserved=core_preserved,
